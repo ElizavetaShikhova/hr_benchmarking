@@ -66,7 +66,7 @@ def test_invalid_employment_dates_are_rejected(session: Session) -> None:
     assert error.value.orig.diag.constraint_name == "ck_employment_dates"
 
 
-def test_message_json_and_saved_flag_round_trip(session: Session, create_sample_conversation: Callable[..., Conversation]) -> None:
+def test_message_analysis_json_round_trip(session: Session, create_sample_conversation: Callable[..., Conversation]) -> None:
     create_sample_conversation()
     message = session.scalars(select(Message).where(Message.role == "assistant")).one()
     message_id = message.id
@@ -74,11 +74,9 @@ def test_message_json_and_saved_flag_round_trip(session: Session, create_sample_
     result = {"status": "completed", "rows": [{"turnover_percent": 33.3, "plan_percent": None}]}
     message.analysis_plan = plan
     message.result_data = result
-    message.is_saved = True
     session.flush()
     session.expire_all()
     restored = session.get(Message, message_id)
     assert restored.analysis_plan == plan
     assert restored.result_data == result
-    assert restored.is_saved
     assert restored.created_at.tzinfo is not None

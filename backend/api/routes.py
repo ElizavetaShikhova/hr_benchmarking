@@ -1,5 +1,4 @@
-from calendar import monthrange
-from typing import Annotated
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
@@ -11,21 +10,31 @@ from backend.api.schemas import (
     ErrorResponse,
     Message,
     MessageCreate,
-    MessageUpdate,
     Metric,
+    MetricQuery,
+    MetricResult,
     ReferenceItem,
-    TurnoverQuery,
+    StatisticsQuery,
 )
 from backend.models import Conversation as ConversationModel
 from backend.repositories.conversation_repository import ConversationRepository
 from backend.repositories.hr_repository import HRRepository
-from backend.services.analytics_service import TurnoverComparison, calculate_turnover
+from backend.services.analytics_service import calculate_metric, format_metric_value
+from backend.services import statistics_service
 
 router = APIRouter(prefix=config.API_PREFIX)
 protected_router = APIRouter(
     dependencies=[Depends(get_current_session)],
     responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
 )
+STATISTIC_HANDLERS = {
+    "mean": statistics_service.calculate_mean,
+    "median": statistics_service.calculate_median,
+    "min": statistics_service.calculate_min,
+    "max": statistics_service.calculate_max,
+    "sum": statistics_service.calculate_sum,
+    "count": statistics_service.calculate_count,
+}
 
 
 def require_conversation(repository: ConversationRepository, conversation_id: int) -> ConversationModel:
@@ -38,6 +47,12 @@ def require_conversation(repository: ConversationRepository, conversation_id: in
 def require_enterprise(repository: HRRepository, enterprise_id: int) -> None:
     if not repository.enterprise_exists(enterprise_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=config.ENTERPRISE_NOT_FOUND_MESSAGE)
+
+
+def require_hr_scope(repository: HRRepository, enterprise_id: int, department_id: Optional[int]) -> None:
+    require_enterprise(repository, enterprise_id)
+    if department_id is not None and not repository.department_exists(enterprise_id, department_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=config.DEPARTMENT_NOT_FOUND_MESSAGE)
 
 
 @protected_router.post("/conversations", status_code=status.HTTP_201_CREATED)
@@ -70,18 +85,6 @@ def send_message(conversation_id: int, body: MessageCreate, session: SessionDep,
     return response
 
 
-@protected_router.patch("/messages/{message_id}")
-def update_message(message_id: int, body: MessageUpdate, session: SessionDep, current_session: CurrentSession) -> Message:
-    repository = ConversationRepository(session, current_session.user_id)
-    message = repository.get_message(message_id)
-    if message is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=config.MESSAGE_NOT_FOUND_MESSAGE)
-    message.is_saved = body.is_saved
-    response = Message.model_validate(message)
-    session.commit()
-    return response
-
-
 @protected_router.get("/enterprises")
 def list_enterprises(session: SessionDep) -> list[ReferenceItem]:
     return [ReferenceItem.model_validate(item) for item in HRRepository(session).get_enterprises()]
@@ -99,18 +102,32 @@ def list_metrics() -> list[Metric]:
     return [Metric.model_validate(item) for item in config.METRICS]
 
 
-@protected_router.get("/metrics/turnover")
-def get_turnover(query: Annotated[TurnoverQuery, Query()], session: SessionDep) -> TurnoverComparison:
+@protected_router.get("/metrics/{metric_code}")
+def get_metric(metric_code: str, query: Annotated[MetricQuery, Query()], session: SessionDep) -> MetricResult:
+    metric = config.METRICS_BY_CODE.get(metric_code)
+    if metric is None:
+        raise HTTPException(status_code=404, detail="HR-показатель не найден.")
+    comparison = query.comparison_period
+    if metric_code == "salary_change" and comparison is None:
+        raise HTTPException(status_code=422, detail="Для изменения зарплаты укажите период сравнения.")
+
     repository = HRRepository(session)
-    require_enterprise(repository, query.enterprise_id)
-    if query.department_id is not None and not repository.department_exists(query.enterprise_id, query.department_id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=config.DEPARTMENT_NOT_FOUND_MESSAGE)
-    period_days = monthrange(query.period.year, query.period.month)[1]
-    period_end = query.period.replace(day=period_days)
-    data = repository.get_turnover_data(
-        query.enterprise_id, query.department_id, query.period, period_end
-    )
-    return calculate_turnover(data.employee_days, period_days, data.dismissals, data.plan_percent)
+    require_hr_scope(repository, query.enterprise_id, query.department_id)
+    result = calculate_metric(repository, metric_code, query.enterprise_id, query.department_id,
+                              query.period_start, query.date_to, comparison)
+    value = format_metric_value(result, metric["unit"])
+    return MetricResult(metric_code=metric_code, unit=metric["unit"], date_from=query.period_start, date_to=query.date_to,
+                        value=value, status="completed" if value is not None else "insufficient_data")
+
+
+@protected_router.post("/statistics/{operation}")
+def get_statistics(
+    operation: statistics_service.StatisticOperation, body: StatisticsQuery, session: SessionDep,
+) -> statistics_service.StatisticsResult:
+    result = STATISTIC_HANDLERS[operation](HRRepository(session), body.parameters)
+    if result is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=config.ENTERPRISE_NOT_FOUND_MESSAGE)
+    return result
 
 
 router.include_router(auth_router)

@@ -6,7 +6,9 @@ from sqlalchemy.orm import Session
 
 from backend.config import TURNOVER_METRIC_CODE
 from backend.database import SessionFactory
-from backend.models import Department, Dismissal, Employee, EmploymentHistory, Enterprise, HRMetricPlan, Position
+from backend.models import (
+    Absence, Department, Dismissal, Employee, EmploymentHistory, Enterprise, HRMetricPlan, Position, SalaryHistory,
+)
 
 
 def load_demo(session: Session) -> bool:
@@ -54,6 +56,20 @@ def load_demo(session: Session) -> bool:
 
     session.add(Dismissal(employment_id=north_leaver.id, dismissal_date=first_half_end,
                           reason="По собственному желанию", voluntary=True))
+
+    salaries = [(north_leaver, "60000"), (north_hire, "60000"), (transfer_from, "30000"), (transfer_to, "30000")]
+    salaries.extend((worker, "60000") for worker in south_workers)
+    session.add_all([
+        SalaryHistory(employment_id=north_worker.id, effective_from=start, effective_to=date(2026, 8, 31),
+                      salary=Decimal("80000")),
+        SalaryHistory(employment_id=north_worker.id, effective_from=date(2026, 9, 1), salary=Decimal("90000")),
+        *[SalaryHistory(employment_id=employment.id, effective_from=employment.start_date,
+                        effective_to=employment.end_date, salary=Decimal(amount)) for employment, amount in salaries],
+        Absence(employee_id=employees[0].id, start_date=date(2026, 9, 7), end_date=date(2026, 9, 11),
+                absence_type="vacation"),
+        Absence(employee_id=employees[4].id, start_date=date(2026, 9, 14), end_date=date(2026, 9, 15),
+                absence_type="sick_leave"),
+    ])
     session.add_all([
         HRMetricPlan(enterprise_id=north.id, metric_code=TURNOVER_METRIC_CODE, period=date(2026, 9, 1),
                      target_value=Decimal("20")),

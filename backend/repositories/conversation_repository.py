@@ -32,7 +32,3 @@ class ConversationRepository:
         conversation.updated_at = func.now()
         self.session.flush()
         return message
-
-    def get_message(self, message_id: int) -> Optional[Message]:
-        query = select(Message).join(Conversation).where(Message.id == message_id, Conversation.user_id == self.user_id)
-        return self.session.scalar(query)

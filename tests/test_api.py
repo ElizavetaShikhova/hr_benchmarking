@@ -14,8 +14,8 @@ from backend import config
 from backend.api.auth import hash_token
 from backend.manage_users import add_user, set_access
 from backend.models import (
-    AuthSession, Conversation, Department, Dismissal, Employee, EmploymentHistory, Enterprise, HRMetricPlan,
-    Message, Position, User,
+    Absence, AuthSession, Conversation, Department, Dismissal, Employee, EmploymentHistory, Enterprise, HRMetricPlan,
+    Message, Position, SalaryHistory, User,
 )
 
 
@@ -88,32 +88,207 @@ def test_metrics_returns_catalog_with_units(auth_client: TestClient) -> None:
     assert metrics["average_salary"]["unit"] == "руб."
 
 
-@pytest.mark.parametrize(("enterprise", "department", "expected"), [
-    ("Север", None, (3.0, 1, 33.3333, 20.0, 13.3333)),
-    ("Юг", None, (2.0, 0, 0.0, 5.0, -5.0)),
-    ("Север", "Производство", (2.5, 1, 40.0, 25.0, 15.0)),
-    ("Север", "Администрация", (0.5, 0, 0.0, None, None)),
-], ids=["north", "south", "production", "administration"])
-def test_turnover_compares_demo_values_with_the_plan_for_each_scope(
-    auth_client: TestClient, enterprise: str, department: str | None,
-    expected: tuple[float, int, float, float | None, float | None],
-) -> None:
+def test_metric_values_match_the_control_dataset(auth_client: TestClient) -> None:
     enterprises = {item["name"]: item["id"] for item in auth_client.get("/api/v1/enterprises").json()}
-    enterprise_id = enterprises[enterprise]
-    params = {"enterprise_id": enterprise_id, "period": "2026-09-01"}
-    if department is not None:
-        departments = auth_client.get(f"/api/v1/enterprises/{enterprise_id}/departments").json()
-        params["department_id"] = next(item["id"] for item in departments if item["name"] == department)
-    response = auth_client.get("/api/v1/metrics/turnover", params=params)
+    params = {"date_from": "2026-09-01", "date_to": "2026-09-30"}
+    for code, north, south in [
+        ("headcount", 3, 2), ("average_headcount", 3, 2), ("hires", 1, 0), ("dismissals", 1, 0),
+        ("turnover_rate", 33.3333, 0), ("voluntary_dismissal_share", 100, None),
+        ("average_salary", 60000, 60000), ("salary_change", 3333.33, 0),
+        ("absence_rate", 7.5758, 4.5455), ("average_tenure", 0.7319, 1.0787),
+    ]:
+        for enterprise, value in [("Север", north), ("Юг", south)]:
+            query = {**params, "enterprise_id": enterprises[enterprise]}
+            if code == "salary_change":
+                query.update(comparison_date_from="2026-08-01", comparison_date_to="2026-08-31")
+            response = auth_client.get(f"/api/v1/metrics/{code}", params=query)
+            assert response.status_code == 200, response.text
+            result = response.json()
+            assert result["metric_code"] == code
+            assert result["value"] == value
+            assert result["status"] == ("insufficient_data" if value is None else "completed")
+
+
+def test_metrics_are_scoped_to_departments(auth_client: TestClient, session: Session) -> None:
+    north = session.scalars(select(Enterprise).where(Enterprise.name == "Север")).one()
+    departments = {department.name: department.id for department in session.scalars(
+        select(Department).where(Department.enterprise_id == north.id)
+    )}
+    params = {"enterprise_id": north.id, "date_from": "2026-09-01", "date_to": "2026-09-30"}
+    for department, code, value in [
+        ("Производство", "average_headcount", 2.5), ("Производство", "average_salary", 66000),
+        ("Производство", "absence_rate", 9.0909), ("Администрация", "hires", 0),
+        ("Администрация", "average_salary", 30000), ("Администрация", "average_tenure", 1.0787),
+        ("Производство", "turnover_rate", 40.0), ("Администрация", "turnover_rate", 0.0),
+    ]:
+        query = {**params, "department_id": departments[department]}
+        response = auth_client.get(f"/api/v1/metrics/{code}", params=query)
+        assert response.status_code == 200, response.text
+        assert response.json()["value"] == value
+
+
+def test_metrics_validate_ranges_and_report_insufficient_data(auth_client: TestClient, session: Session) -> None:
+    north = session.scalars(select(Enterprise).where(Enterprise.name == "Север")).one()
+    south = session.scalars(select(Enterprise).where(Enterprise.name == "Юг")).one()
+    foreign_department = session.scalar(select(Department.id).where(Department.enterprise_id == south.id))
+    params = {"enterprise_id": north.id, "date_to": "2026-09-05"}
+    for code, extra, status_code in [
+        ("unknown", {}, 404), ("headcount", {"department_id": foreign_department}, 404),
+        ("hires", {"date_from": "2026-09-06"}, 422), ("salary_change", {}, 422),
+        ("salary_change", {"comparison_date_from": "2026-08-01"}, 422),
+        ("salary_change", {"comparison_date_from": "2026-08-31", "comparison_date_to": "2026-08-01"}, 422),
+    ]:
+        response = auth_client.get(f"/api/v1/metrics/{code}", params={**params, **extra})
+        assert response.status_code == status_code, response.text
+
+    response = auth_client.get("/api/v1/metrics/absence_rate", params=params)
     assert response.status_code == 200, response.text
-    average, dismissals, turnover, plan, deviation = expected
-    assert response.json() == {
-        "status": "completed", "average_headcount": average, "dismissals": dismissals,
-        "turnover_percent": turnover, "plan_percent": plan, "deviation_pp": deviation,
+    assert response.json()["status"] == "insufficient_data"
+    assert response.json()["value"] is None
+
+
+def test_statistics_aggregates_catalog_metrics_for_selected_enterprises(auth_client: TestClient, session: Session) -> None:
+    enterprises = {item["name"]: item["id"] for item in auth_client.get("/api/v1/enterprises").json()}
+    north, south = enterprises["Север"], enterprises["Юг"]
+    empty = Enterprise(name="Без сотрудников", industry="Тест", region="Тест")
+    session.add(empty)
+    session.flush()
+    query = {"metric_code": "headcount", "enterprise_ids": [south, north, empty.id, north], "date_to": "2026-09-30"}
+    for operation, expected in [("mean", 1.6667), ("median", 2), ("min", 0), ("max", 3), ("sum", 5), ("count", 3)]:
+        response = auth_client.post(f"/api/v1/statistics/{operation}", json=query)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["value"] == expected
+        assert result["enterprise_ids"] == sorted([north, south, empty.id])
+        assert result["date_from"] == query["date_to"]
+        assert (result["observation_unit"], result["sample_size"], result["missing_count"]) == ("enterprise", 3, 0)
+    response = auth_client.post("/api/v1/statistics/mean", json={**query, "enterprise_ids": north})
+    assert response.status_code == 200, response.text
+    assert response.json()["value"] == 3
+
+
+def test_statistics_uses_employee_days_for_pooled_salary(auth_client: TestClient, session: Session) -> None:
+    query = {"enterprise_ids": "all", "date_from": "2026-08-01", "date_to": "2026-08-31"}
+    for code, expected in [("salary", (58000, "employee_day", 155)), ("average_salary", (58333.33, "enterprise", 2))]:
+        response = auth_client.post("/api/v1/statistics/mean", json={**query, "metric_code": code})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert (result["value"], result["observation_unit"], result["sample_size"]) == expected
+        assert result["missing_count"] == 0
+    north = session.scalars(select(Enterprise.id).where(Enterprise.name == "Север")).one()
+    response = auth_client.post("/api/v1/statistics/median", json={**query, "enterprise_ids": north, "metric_code": "salary"})
+    assert response.status_code == 200, response.text
+    assert (response.json()["value"], response.json()["sample_size"]) == (60000, 93)
+
+
+def test_statistics_reads_monthly_plans_and_reports_missing_observations(auth_client: TestClient, session: Session) -> None:
+    query = {
+        "metric_code": "turnover_rate", "source": "plan", "enterprise_ids": "all",
+        "date_from": "2026-09-12", "date_to": "2026-10-03",
     }
+    response = auth_client.post("/api/v1/statistics/median", json=query)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["value"] == 12.5
+    assert (result["observation_unit"], result["sample_size"], result["missing_count"]) == ("enterprise_month", 2, 2)
+
+    enterprises = dict(session.execute(select(Enterprise.name, Enterprise.id)).all())
+    session.add_all([
+        HRMetricPlan(enterprise_id=enterprises["Север"], metric_code="headcount",
+                     period=date(2026, 9, 1), target_value=Decimal("9")),
+        HRMetricPlan(enterprise_id=enterprises["Юг"], metric_code="headcount",
+                     period=date(2026, 9, 1), target_value=Decimal("NaN")),
+    ])
+    session.flush()
+    response = auth_client.post("/api/v1/statistics/median", json={**query, "metric_code": "headcount"})
+    assert response.status_code == 200, response.text
+    assert response.json()["value"] == 9
+    assert response.json()["sample_size"] == 1
+    assert response.json()["missing_count"] == 3
+
+    response = auth_client.post("/api/v1/statistics/median", json={
+        **query, "date_from": "2026-10-01", "date_to": "2026-10-31",
+    })
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert (result["status"], result["value"], result["sample_size"], result["missing_count"]) == ("insufficient_data", None, 0, 2)
 
 
-def test_turnover_counts_both_month_boundaries_and_deduplicates_employee_days(auth_client: TestClient, session: Session) -> None:
+def test_statistics_rejects_invalid_parameters(auth_client: TestClient) -> None:
+    query = {"metric_code": "headcount", "enterprise_ids": "all", "date_to": "2026-09-01"}
+    for updates, status_code in [
+        ({"metric_code": "unknown"}, 422), ({"enterprise_ids": []}, 422),
+        ({"enterprise_ids": [999999]}, 404), ({"date_from": "2026-09-02"}, 422),
+        ({"metric_code": "salary_change"}, 422), ({"metric_code": "salary", "source": "plan"}, 422),
+    ]:
+        response = auth_client.post("/api/v1/statistics/mean", json={**query, **updates})
+        assert response.status_code == status_code, response.text
+    assert auth_client.post("/api/v1/statistics/unknown", json=query).status_code == 422
+
+
+def test_rehire_after_dismissal_counts_as_a_hire_and_restarts_tenure(auth_client: TestClient, session: Session) -> None:
+    employment = session.scalars(select(EmploymentHistory).join(Dismissal)).one()
+    session.add(EmploymentHistory(employee_id=employment.employee_id, position_id=employment.position_id,
+                                  start_date=date(2026, 9, 16), employment_type="full_time"))
+    session.flush()
+    north = session.scalars(select(Enterprise).where(Enterprise.name == "Север")).one()
+    params = {"enterprise_id": north.id, "date_from": "2026-09-01", "date_to": "2026-09-30"}
+    for code, value in [("hires", 2), ("average_tenure", 0.5585)]:
+        response = auth_client.get(f"/api/v1/metrics/{code}", params=params)
+        assert response.status_code == 200, response.text
+        assert response.json()["value"] == value
+
+
+def test_overlapping_salary_and_absence_records_and_incomplete_pay(auth_client: TestClient, session: Session) -> None:
+    employment = session.scalars(
+        select(EmploymentHistory).join(SalaryHistory).where(SalaryHistory.salary == Decimal("90000"))
+    ).one()
+    day = date(2026, 9, 7)
+    session.add_all([
+        SalaryHistory(employment_id=employment.id, effective_from=day, effective_to=day, salary=Decimal("120000")),
+        Absence(employee_id=employment.employee_id, start_date=day, end_date=day, absence_type="vacation"),
+    ])
+    session.flush()
+    north = session.scalars(select(Enterprise).where(Enterprise.name == "Север")).one()
+    params = {"enterprise_id": north.id, "date_to": day.isoformat()}
+    for code, value in [("average_salary", 70000), ("absence_rate", 33.3333)]:
+        response = auth_client.get(f"/api/v1/metrics/{code}", params=params)
+        assert response.status_code == 200, response.text
+        assert response.json()["value"] == value
+
+    session.add(EmploymentHistory(
+        employee_id=employment.employee_id, position_id=employment.position_id,
+        start_date=day, end_date=day, employment_type="part_time",
+    ))
+    session.flush()
+    salary = auth_client.get("/api/v1/metrics/average_salary", params=params)
+    assert salary.status_code == 200, salary.text
+    assert salary.json()["status"] == "insufficient_data"
+    assert salary.json()["value"] is None
+    absence = auth_client.get("/api/v1/metrics/absence_rate", params=params)
+    assert absence.status_code == 200, absence.text
+    assert absence.json()["value"] == 33.3333
+
+
+def test_nan_salary_is_treated_as_missing(auth_client: TestClient, session: Session) -> None:
+    enterprise_id = session.scalars(select(Enterprise.id).where(Enterprise.name == "Север")).one()
+    salary = session.scalars(select(SalaryHistory).where(SalaryHistory.salary == Decimal("90000"))).one()
+    session.add(SalaryHistory(
+        employment_id=salary.employment_id, effective_from=date(2026, 9, 7), salary=Decimal("NaN"),
+    ))
+    session.flush()
+    params = {"enterprise_id": enterprise_id, "date_to": "2026-09-07"}
+    result = auth_client.get("/api/v1/metrics/average_salary", params=params)
+    assert result.status_code == 200, result.text
+    assert (result.json()["status"], result.json()["value"]) == ("insufficient_data", None)
+    result = auth_client.get("/api/v1/metrics/salary_change", params={
+        **params, "comparison_date_from": "2026-08-31", "comparison_date_to": "2026-08-31",
+    })
+    assert result.status_code == 200, result.text
+    assert (result.json()["status"], result.json()["value"]) == ("insufficient_data", None)
+
+
+def test_turnover_counts_both_period_boundaries_and_deduplicates_employee_days(auth_client: TestClient, session: Session) -> None:
     enterprise_id = session.scalar(select(Enterprise.id).order_by(Enterprise.id).limit(1))
     department = Department(enterprise_id=enterprise_id, name="Проверка границ периода")
     session.add(department)
@@ -135,45 +310,21 @@ def test_turnover_counts_both_month_boundaries_and_deduplicates_employee_days(au
         session.flush()
         if dismissed:
             session.add(Dismissal(employment_id=employment.id, dismissal_date=day, reason="Тест", voluntary=False))
-    response = auth_client.get("/api/v1/metrics/turnover", params={
-        "enterprise_id": enterprise_id, "department_id": department.id, "period": "2028-02-01",
+    response = auth_client.get("/api/v1/metrics/turnover_rate", params={
+        "enterprise_id": enterprise_id, "department_id": department.id,
+        "date_from": "2028-02-01", "date_to": "2028-02-29",
     })
     assert response.status_code == 200, response.text
-    assert response.json() == {
-        "status": "completed", "average_headcount": 0.069, "dismissals": 2, "turnover_percent": 2900.0,
-        "plan_percent": None, "deviation_pp": None,
-    }
+    assert (response.json()["status"], response.json()["value"]) == ("completed", 2900.0)
 
 
-def test_turnover_with_no_employees_keeps_the_plan_but_has_no_rate(auth_client: TestClient, session: Session) -> None:
+def test_turnover_with_no_employees_returns_insufficient_data(auth_client: TestClient, session: Session) -> None:
     enterprise_id = session.scalar(select(Enterprise.id).order_by(Enterprise.id).limit(1))
-    session.add(HRMetricPlan(
-        enterprise_id=enterprise_id, metric_code=config.TURNOVER_METRIC_CODE,
-        period=date(2025, 8, 1), target_value=Decimal("0"),
-    ))
-    session.flush()
-    response = auth_client.get("/api/v1/metrics/turnover", params={
-        "enterprise_id": enterprise_id, "period": "2025-08-01",
+    response = auth_client.get("/api/v1/metrics/turnover_rate", params={
+        "enterprise_id": enterprise_id, "date_from": "2025-08-01", "date_to": "2025-08-31",
     })
     assert response.status_code == 200, response.text
-    assert response.json() == {
-        "status": "insufficient_data", "average_headcount": 0.0, "dismissals": 0, "turnover_percent": None,
-        "plan_percent": 0.0, "deviation_pp": None,
-    }
-
-
-def test_turnover_validates_the_month_and_department_ownership(auth_client: TestClient, session: Session) -> None:
-    first, second = session.scalars(select(Enterprise.id).order_by(Enterprise.id)).all()
-    department_id = session.scalar(select(Department.id).where(Department.enterprise_id == second).limit(1))
-    response = auth_client.get("/api/v1/metrics/turnover", params={
-        "enterprise_id": first, "department_id": department_id, "period": "2026-09-01",
-    })
-    assert response.status_code == 404
-    response = auth_client.get("/api/v1/metrics/turnover", params={
-        "enterprise_id": first, "period": "2026-09-02",
-    })
-    assert response.status_code == 422
-    assert response.json()["detail"][0]["loc"] == ["query", "period"]
+    assert (response.json()["status"], response.json()["value"]) == ("insufficient_data", None)
 
 
 def test_create_conversation_is_persisted_and_has_empty_history(auth_client: TestClient, session: Session, authorized_user: User) -> None:
@@ -236,7 +387,7 @@ def test_send_message_persists_question_and_updates_conversation_order(auth_clie
     assert message["content"] == question
     assert message["analysis_plan"] is None
     assert message["result_data"] is None
-    assert not message["is_saved"]
+    assert "is_saved" not in message
     history = auth_client.get(f"/api/v1/conversations/{conversation.id}").json()
     assert len(history["messages"]) == 3
     assert history["messages"][-1] == message
@@ -245,29 +396,12 @@ def test_send_message_persists_question_and_updates_conversation_order(auth_clie
     assert session.get(Message, message["id"]).content == question
 
 
-def test_saved_flag_is_persisted_without_changing_analysis_or_history_order(auth_client: TestClient, session: Session, conversation: Conversation) -> None:
-    message = session.scalars(select(Message).where(Message.role == "assistant")).one()
-    original_updated_at = conversation.updated_at
-    original_result = message.result_data
-    for saved in [True, False]:
-        response = auth_client.patch(f"/api/v1/messages/{message.id}", json={"is_saved": saved})
-        assert response.status_code == 200
-        assert response.json()["is_saved"] == saved
-        assert response.json()["result_data"] == original_result
-        session.expire_all()
-        assert session.get(Message, message.id).is_saved == saved
-        assert session.get(Conversation, conversation.id).updated_at == original_updated_at
-        history = auth_client.get(f"/api/v1/conversations/{conversation.id}").json()
-        assert history["messages"][-1]["is_saved"] == saved
-
-
 def test_unknown_ids_return_404_without_creating_messages(auth_client: TestClient, session: Session) -> None:
     before = session.scalar(select(func.count()).select_from(Message))
     requests = [
         ("GET", "/api/v1/conversations/-1", None, config.CONVERSATION_NOT_FOUND_MESSAGE),
         ("POST", "/api/v1/conversations/-1/messages", {"question": "Вопрос"},
          config.CONVERSATION_NOT_FOUND_MESSAGE),
-        ("PATCH", "/api/v1/messages/-1", {"is_saved": True}, config.MESSAGE_NOT_FOUND_MESSAGE),
         ("GET", "/api/v1/enterprises/-1/departments", None, config.ENTERPRISE_NOT_FOUND_MESSAGE),
     ]
     for method, path, body, detail in requests:
@@ -282,7 +416,6 @@ def test_invalid_requests_return_422_without_creating_messages(auth_client: Test
     for body in [{}, {"question": ""}, {"question": " \n\t"}, {"question": None}, {"question": 12}]:
         response = auth_client.post(f"/api/v1/conversations/{conversation.id}/messages", json=body)
         assert response.status_code == 422
-    assert auth_client.patch("/api/v1/messages/-1", json={}).status_code == 422
     assert auth_client.get("/api/v1/conversations/invalid").status_code == 422
     assert session.scalar(select(func.count()).select_from(Message)) == before
 
@@ -347,8 +480,6 @@ class TestAuth:
         assert client.get("/api/v1/conversations", headers=other).json() == []
         assert client.get(path, headers=other).status_code == 404
         assert client.post(f"{path}/messages", json=question, headers=other).status_code == 404
-        message_path = f"/api/v1/messages/{message['id']}"
-        assert client.patch(message_path, json={"is_saved": True}, headers=other).status_code == 404
 
         assert client.post("/api/v1/auth/logout", headers=owner).status_code == 204
         assert client.get(path, headers=owner).status_code == 401

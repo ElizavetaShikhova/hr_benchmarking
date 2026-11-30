@@ -1,9 +1,11 @@
 from datetime import date, datetime
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, JsonValue, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, JsonValue, PositiveInt, SecretStr, model_validator
 
-from backend.config import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, TURNOVER_PERIOD_MESSAGE
+from backend.config import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
+from backend.services.statistics_service import StatisticSource, StatisticsParameters, feature_unit
+
 
 Password = Annotated[SecretStr, Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)]
 
@@ -31,10 +33,6 @@ class MessageCreate(BaseModel):
     question: str = Field(min_length=1, pattern=r"\S")
 
 
-class MessageUpdate(BaseModel):
-    is_saved: bool
-
-
 class Conversation(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -53,7 +51,6 @@ class Message(BaseModel):
     content: str
     analysis_plan: Optional[dict[str, JsonValue]] = None
     result_data: Optional[dict[str, JsonValue]] = None
-    is_saved: bool = False
     created_at: datetime
 
 
@@ -74,17 +71,70 @@ class Metric(BaseModel):
     unit: str
 
 
-class TurnoverQuery(BaseModel):
+class MetricPeriod(BaseModel):
+    date_to: date
+    date_from: Optional[date] = None
+    comparison_date_from: Optional[date] = None
+    comparison_date_to: Optional[date] = None
+
+    @model_validator(mode="after")
+    def validate_dates(self) -> "MetricPeriod":
+        if self.date_from is not None and self.date_from > self.date_to:
+            raise ValueError("Начало периода должно предшествовать его окончанию или совпадать с ним.")
+        if (self.comparison_date_from is None) != (self.comparison_date_to is None):
+            raise ValueError("Укажите обе даты периода сравнения.")
+        if (self.comparison_date_from is not None and self.comparison_date_to is not None
+                and self.comparison_date_from > self.comparison_date_to):
+            raise ValueError("Неверный порядок дат периода сравнения.")
+        return self
+
+    @property
+    def period_start(self) -> date:
+        return self.date_from or self.date_to
+
+    @property
+    def comparison_period(self) -> Optional[tuple[date, date]]:
+        if self.comparison_date_from is not None and self.comparison_date_to is not None:
+            return self.comparison_date_from, self.comparison_date_to
+        return None
+
+
+class MetricQuery(MetricPeriod):
     enterprise_id: int = Field(gt=0)
-    period: date
     department_id: Optional[int] = Field(default=None, gt=0)
 
-    @field_validator("period")
-    @classmethod
-    def validate_period(cls, value: date) -> date:
-        if value.day != 1:
-            raise ValueError(TURNOVER_PERIOD_MESSAGE)
-        return value
+
+class StatisticsQuery(MetricPeriod):
+    model_config = ConfigDict(extra="forbid")
+
+    metric_code: str = Field(description="Код показателя из каталога или salary для окладов по человеко-дням.")
+    enterprise_ids: Union[PositiveInt, Annotated[list[PositiveInt], Field(min_length=1)], Literal["all"]] = Field(
+        description="ID предприятия, список ID или all для всех предприятий."
+    )
+    source: StatisticSource = "actual"
+
+    @model_validator(mode="after")
+    def validate_feature(self) -> "StatisticsQuery":
+        if feature_unit(self.metric_code, self.source) is None:
+            raise ValueError("Неизвестный признак для выбранного источника.")
+        if self.source == "actual" and self.metric_code == "salary_change" and self.comparison_period is None:
+            raise ValueError("Для изменения зарплаты укажите период сравнения.")
+        return self
+
+    @property
+    def parameters(self) -> StatisticsParameters:
+        return StatisticsParameters(
+            self.metric_code, self.enterprise_ids, self.period_start, self.date_to, self.source, self.comparison_period,
+        )
+
+
+class MetricResult(BaseModel):
+    metric_code: str
+    unit: str
+    date_from: date
+    date_to: date
+    status: Literal["completed", "insufficient_data"]
+    value: Optional[Union[int, float]]
 
 
 class ErrorResponse(BaseModel):

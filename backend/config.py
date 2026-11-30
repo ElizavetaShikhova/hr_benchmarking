@@ -37,12 +37,10 @@ MIN_PASSWORD_LENGTH = 15
 MAX_PASSWORD_LENGTH = 128
 DEFAULT_CONVERSATION_TITLE = "Новый диалог"
 CONVERSATION_NOT_FOUND_MESSAGE = "Диалог не найден."
-MESSAGE_NOT_FOUND_MESSAGE = "Сообщение не найдено."
 ENTERPRISE_NOT_FOUND_MESSAGE = "Предприятие не найдено."
 DEPARTMENT_NOT_FOUND_MESSAGE = "Подразделение не найдено в указанном предприятии."
-TURNOVER_PERIOD_MESSAGE = "Укажите первый день месяца."
 TURNOVER_METRIC_CODE = "turnover_rate"
-TURNOVER_DECIMAL_PLACES = 4
+METRIC_DECIMAL_PLACES = 4
 METRICS = (
     {"code": "headcount", "name": "Численность на дату", "unit": "чел."},
     {"code": "average_headcount", "name": "Средняя численность за период", "unit": "чел."},
@@ -55,3 +53,4 @@ METRICS = (
     {"code": "absence_rate", "name": "Уровень отсутствий", "unit": "%"},
     {"code": "average_tenure", "name": "Средний стаж", "unit": "лет"},
 )
+METRICS_BY_CODE = {metric["code"]: metric for metric in METRICS}

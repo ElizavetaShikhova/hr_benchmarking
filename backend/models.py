@@ -5,7 +5,7 @@ from typing import Optional
 from pwdlib import PasswordHash
 from sqlalchemy import (
     CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Numeric, String, Text, UniqueConstraint,
-    false, func, true,
+    func, true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -49,8 +49,8 @@ class Employee(Base):
     __tablename__ = "employees"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    birth_date: Mapped[date]
-    gender: Mapped[str]
+    birth_date: Mapped[Optional[date]]
+    gender: Mapped[Optional[str]]
 
 
 class EmploymentHistory(Base):
@@ -161,5 +161,4 @@ class Message(Base):
     content: Mapped[str] = mapped_column(Text)
     analysis_plan: Mapped[Optional[dict[str, object]]] = mapped_column(JSONB(none_as_null=True))
     result_data: Mapped[Optional[dict[str, object]]] = mapped_column(JSONB(none_as_null=True))
-    is_saved: Mapped[bool] = mapped_column(server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
