@@ -1,0 +1,44 @@
+name: Backend checks
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql+psycopg://hr:hr@127.0.0.1:5432/hr_benchmarking_test
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: hr_benchmarking_test
+          POSTGRES_USER: hr
+          POSTGRES_PASSWORD: hr
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U hr -d hr_benchmarking_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.10"
+      - name: Install Python and locked dependencies
+        run: |
+          uv python install
+          uv sync --locked
+      - name: Check Python code
+        run: uv run --locked ruff check
+      - name: Apply migrations and run tests
+        run: |
+          uv run --locked alembic upgrade head
+          uv run --locked pytest temporary_demo_data/test_seed.py
+          uv run --locked python -m temporary_demo_data.seed
+          uv run --locked pytest
+          uv run --locked alembic check
