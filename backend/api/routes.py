@@ -107,10 +107,10 @@ def get_turnover(query: Annotated[TurnoverQuery, Query()], session: SessionDep) 
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=config.DEPARTMENT_NOT_FOUND_MESSAGE)
     period_days = monthrange(query.period.year, query.period.month)[1]
     period_end = query.period.replace(day=period_days)
-    employee_days, dismissals, plan = repository.get_turnover_data(
+    data = repository.get_turnover_data(
         query.enterprise_id, query.department_id, query.period, period_end
     )
-    return calculate_turnover(employee_days, period_days, dismissals, plan)
+    return calculate_turnover(data.employee_days, period_days, data.dismissals, data.plan_percent)
 
 
 router.include_router(auth_router)

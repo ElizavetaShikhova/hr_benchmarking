@@ -1,13 +1,19 @@
 from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from sqlalchemy import Date, and_, distinct, func, literal, select, tuple_
 from sqlalchemy.orm import Session
 
 from backend import config
 from backend.models import Department, Dismissal, EmploymentHistory, Enterprise, HRMetricPlan, Position
+
+
+class TurnoverData(NamedTuple):
+    employee_days: int
+    dismissals: int
+    plan_percent: Optional[Decimal]
 
 
 class HRRepository:
@@ -30,7 +36,7 @@ class HRRepository:
 
     def get_turnover_data(
         self, enterprise_id: int, department_id: Optional[int], period_start: date, period_end: date
-    ) -> tuple[int, int, Optional[Decimal]]:
+    ) -> TurnoverData:
         employment_query = (
             select(EmploymentHistory.id, EmploymentHistory.employee_id, EmploymentHistory.start_date,
                    EmploymentHistory.end_date)
@@ -66,4 +72,4 @@ class HRRepository:
         ).scalar_subquery()
         query = select(employee_days, dismissals, plan)
         employee_day_count, dismissal_count, target_value = self.session.execute(query).one()
-        return employee_day_count, dismissal_count, target_value
+        return TurnoverData(employee_day_count, dismissal_count, target_value)

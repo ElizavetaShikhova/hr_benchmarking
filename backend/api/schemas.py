@@ -1,13 +1,16 @@
 from datetime import date, datetime
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, JsonValue, SecretStr, field_validator
 
 from backend.config import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, TURNOVER_PERIOD_MESSAGE
 
+Password = Annotated[SecretStr, Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)]
+
+
 class Credentials(BaseModel):
     email: EmailStr
-    password: SecretStr = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
+    password: Password
 
 
 class UserProfile(BaseModel):

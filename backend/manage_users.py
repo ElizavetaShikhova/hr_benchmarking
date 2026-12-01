@@ -7,6 +7,7 @@ from sqlalchemy import delete, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from backend.api.schemas import Password
 from backend.config import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 from backend.database import SessionFactory
 from backend.models import AuthSession, User, password_hasher
@@ -39,7 +40,7 @@ def main() -> None:
 
     if args.action == "add":
         password = getpass("Пароль: ")
-        if not MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH:
+        if not TypeAdapter(Password).validator.isinstance_python(password):
             parser.error(f"Пароль должен содержать от {MIN_PASSWORD_LENGTH} до {MAX_PASSWORD_LENGTH} символов.")
         if password != getpass("Повторите пароль: "):
             parser.error("Пароли не совпадают.")

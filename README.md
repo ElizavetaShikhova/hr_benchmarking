@@ -4,18 +4,18 @@ FastAPI и PostgreSQL для расчёта текучести кадров и �
 
 ## Запуск
 
-Нужны Python 3.9+ и PostgreSQL 15+. Запускайте команды из корня проекта.
+Проект использует Python 3.12 и PostgreSQL 16. Установите [uv](https://docs.astral.sh/uv/getting-started/installation/) и запускайте команды из корня проекта. Версии зависимостей берутся из `uv.lock`.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
+uv sync --locked
 docker compose up -d --wait db
-python -m alembic upgrade head
-python -m uvicorn backend.main:app --reload
+uv run --locked alembic upgrade head
+uv run --locked uvicorn backend.main:app --reload
 ```
 
-Откройте [интерфейс API](http://127.0.0.1:8000/docs). Если PostgreSQL уже запущен, пропустите команду Docker Compose. По умолчанию используется `postgresql+psycopg://hr:hr@localhost:5432/hr_benchmarking`. Для другого подключения задайте `DATABASE_URL`.
+Откройте [интерфейс API](http://127.0.0.1:8000/docs). Если PostgreSQL уже запущен, пропустите команду Docker Compose. По умолчанию используется `postgresql+psycopg://hr:hr@localhost:5432/hr_benchmarking`.
+
+Для другого подключения задайте `DATABASE_URL` в окружении или в файле `.env` в корне проекта. Переменная окружения имеет приоритет. API, команды управления пользователями и миграции используют эту настройку.
 
 Для ручной проверки можно загрузить [временные демоданные](temporary_demo_data/README.md). Каталог с генератором удаляется после перехода на импорт CSV.
 
@@ -24,9 +24,9 @@ python -m uvicorn backend.main:app --reload
 Доступ получают активные аккаунты из таблицы `users`. Домен email может быть любым. Аккаунты добавляются из терминала.
 
 ```bash
-python -m backend.manage_users add name@example.com
-python -m backend.manage_users disable name@example.com
-python -m backend.manage_users enable name@example.com
+uv run --locked python -m backend.manage_users add name@example.com
+uv run --locked python -m backend.manage_users disable name@example.com
+uv run --locked python -m backend.manage_users enable name@example.com
 ```
 
 Команда `add` запрашивает пароль от 15 до 128 символов. В PostgreSQL сохраняются хеши паролей Argon2id и хеши токенов сессий. Отключение аккаунта завершает его сессии и сохраняет диалоги.
@@ -82,18 +82,16 @@ erDiagram
 
 ## Проверка
 
-Для тестов используйте отдельную базу и укажите её в `DATABASE_URL`.
+Для тестов укажите в `DATABASE_URL` отдельную пустую базу PostgreSQL 16. GitHub Actions выполняет эти проверки на каждом pull request.
 
 ```bash
-python -m pip install -r requirements-dev.txt
-python -m alembic upgrade head
-```
-
-Загрузите [контрольный набор демоданных](temporary_demo_data/README.md), затем запустите проверки.
-
-```bash
-python -m unittest discover -s tests -v
-python -m alembic check
+uv sync --locked
+uv run --locked ruff check
+uv run --locked alembic upgrade head
+uv run --locked pytest temporary_demo_data/test_seed.py
+uv run --locked python -m temporary_demo_data.seed
+uv run --locked pytest
+uv run --locked alembic check
 ```
 
 ## Следующие этапы

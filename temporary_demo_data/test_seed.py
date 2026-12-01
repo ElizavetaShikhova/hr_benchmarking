@@ -1,5 +1,3 @@
-import unittest
-
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -14,19 +12,15 @@ def row_counts(session: Session) -> dict[str, int]:
     }
 
 
-class DemoDataTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.session = SessionFactory()
-        self.addCleanup(self.session.close)
-
-    def test_seed_populates_empty_database_and_is_repeatable(self) -> None:
-        self.assertTrue(load_demo(self.session), "Для проверки нужна пустая база с применёнными миграциями.")
-        self.session.flush()
-        before = row_counts(self.session)
-        self.assertEqual(before, {
+def test_seed_populates_empty_database_and_is_repeatable() -> None:
+    with SessionFactory() as session:
+        assert load_demo(session), "Для проверки нужна пустая база с применёнными миграциями."
+        session.flush()
+        before = row_counts(session)
+        assert before == {
             "enterprises": 2, "departments": 3, "positions": 3, "employees": 6, "employment_history": 7,
             "dismissals": 1, "salary_history": 0, "absences": 0, "hr_metric_plans": 3,
             "conversations": 0, "messages": 0, "users": 0, "auth_sessions": 0,
-        })
-        self.assertFalse(load_demo(self.session))
-        self.assertEqual(row_counts(self.session), before)
+        }
+        assert not load_demo(session)
+        assert row_counts(session) == before

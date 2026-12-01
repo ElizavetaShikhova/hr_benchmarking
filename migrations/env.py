@@ -1,12 +1,11 @@
 from alembic import context
 
-from backend import config
 from backend.database import engine
 from backend.models import Base
 
 
 def run_migrations_offline() -> None:
-    context.configure(url=config.DATABASE_URL, target_metadata=Base.metadata, literal_binds=True)
+    context.configure(url=engine.url, target_metadata=Base.metadata, literal_binds=True)
     with context.begin_transaction():
         context.run_migrations()
 
