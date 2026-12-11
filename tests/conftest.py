@@ -1,5 +1,6 @@
 from collections.abc import Callable, Iterator
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
@@ -11,6 +12,14 @@ from backend.main import app
 from backend.models import Conversation, Message
 
 
+@pytest.fixture(autouse=True)
+def disable_external_http(monkeypatch):
+    def blocked(transport, request):
+        pytest.fail(f"Тест попытался выполнить внешний запрос к {request.url.host}")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", blocked)
+
+
 @pytest.fixture(scope="session")
 def db_engine() -> Iterator[Engine]:
     yield engine
@@ -20,7 +29,6 @@ def db_engine() -> Iterator[Engine]:
 @pytest.fixture
 def session(db_engine: Engine) -> Iterator[Session]:
     with db_engine.connect() as connection:
-        # Closing the connection rolls back this outer transaction, including released savepoints.
         connection.begin()
         with Session(bind=connection, join_transaction_mode="create_savepoint") as session:
             yield session

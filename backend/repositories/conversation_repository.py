@@ -22,9 +22,9 @@ class ConversationRepository:
         query = select(Conversation).where(Conversation.user_id == self.user_id)
         return self.session.scalars(query.order_by(Conversation.updated_at.desc(), Conversation.id.desc())).all()
 
-    def get(self, conversation_id: int) -> Optional[Conversation]:
+    def get(self, conversation_id: int, *, for_update: bool = False) -> Optional[Conversation]:
         query = select(Conversation).where(Conversation.id == conversation_id, Conversation.user_id == self.user_id)
-        return self.session.scalar(query)
+        return self.session.scalar(query.with_for_update() if for_update else query)
 
     def insert_message(
         self, conversation: Conversation, content: str, *, role: Literal["user", "assistant"] = "user",

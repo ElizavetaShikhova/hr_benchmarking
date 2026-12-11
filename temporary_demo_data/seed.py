@@ -13,7 +13,6 @@ from backend.models import (
 
 def load_demo(session: Session) -> bool:
     session.execute(text("LOCK TABLE enterprises, employees IN SHARE ROW EXCLUSIVE MODE"))
-    # All other HR tables reference at least one of these tables through foreign keys.
     if any(session.scalar(select(model.id).limit(1)) is not None for model in (Enterprise, Employee)):
         return False
 

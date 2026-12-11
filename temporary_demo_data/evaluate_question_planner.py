@@ -3,10 +3,11 @@ from datetime import date
 from statistics import median
 from time import perf_counter
 
-import httpx
 
 from backend.config import settings
-from backend.services.question_planner import plan_question
+from backend.models import Conversation
+from backend.services.question_planner import ChatReply, plan_question, prepare_conversation
+from backend.services.yandex_client import YandexClient
 
 ENTERPRISES = {1: "Север", 2: "Юг"}
 REFERENCE_DATE = date(2026, 12, 8)
@@ -70,32 +71,36 @@ def main() -> int:
 
     correct = 0
     elapsed = []
-    with httpx.Client(timeout=httpx.Timeout(30.0, connect=6.0)) as client:
+    with YandexClient(folder_id, api_key) as client:
         for question, expected in CASES:
             started_at = perf_counter()
-            result = plan_question(client, question, folder_id=folder_id, api_key=api_key,
-                                   enterprises=ENTERPRISES, today=REFERENCE_DATE)
-            if result in ("model_unavailable", "invalid_plan"):
-                print(f"ОШИБКА | {question} | {result}")
-                if result == "model_unavailable":
-                    print("Прогон остановлен.")
-                    return 2
-                continue
-
+            conversation_id = prepare_conversation(client, Conversation(), ENTERPRISES, REFERENCE_DATE)
+            if not conversation_id:
+                print("Не удалось создать тестовый диалог.")
+                return 2
+            try:
+                result = plan_question(client, conversation_id, question, enterprises=ENTERPRISES)
+            finally:
+                client.delete(f"conversations/{conversation_id}").raise_for_status()
+            if isinstance(result, ChatReply):
+                error = result.result_data.get("error")
+                if error:
+                    print(f"ОШИБКА | {question} | {error}")
+                    if error == "model_unavailable":
+                        return 2
+                    continue
+                actual = None
+                print(f"  Ответ без расчёта — {result.content}")
+            else:
+                steps = [step.model_dump(mode="json", exclude_none=True) for step in result.plan.steps]
+                actual = steps[0] if len(steps) == 1 and not result.plan.arithmetic else steps
             elapsed.append(perf_counter() - started_at)
-            actual = None
-            if result.steps:
-                steps = [step.model_dump(mode="json", exclude_none=True) for step in result.steps]
-                actual = steps[0] if len(steps) == 1 and not result.arithmetic else steps
             matched = matches_step(actual, expected)
             correct += matched
             print(f"{'OK' if matched else 'НЕ СОВПАЛО'} | {question}")
             if not matched:
                 print("  Ожидалось", json.dumps(expected, ensure_ascii=False))
                 print("  Получено", json.dumps(actual, ensure_ascii=False))
-            clarification = result.clarification
-            if clarification:
-                print(f"  Требуется уточнение — {clarification}")
 
     print(f"Совпало с ожидаемым результатом {correct}/{len(CASES)} ({correct / len(CASES):.0%}).")
     if elapsed:

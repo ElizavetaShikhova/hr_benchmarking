@@ -20,6 +20,7 @@ from backend.repositories.conversation_repository import ConversationRepository
 from backend.repositories.hr_repository import HRRepository
 from backend.services import statistics_service
 from backend.services.chat_service import answer_question
+from backend.services.yandex_client import YandexClient
 from backend.services.analytics_service import MetricResult, calculate_metric_result
 
 router = APIRouter(prefix=config.API_PREFIX)
@@ -29,8 +30,8 @@ protected_router = APIRouter(
 )
 
 
-def require_conversation(repository: ConversationRepository, conversation_id: int) -> ConversationModel:
-    conversation = repository.get(conversation_id)
+def require_conversation(repository: ConversationRepository, conversation_id: int, *, for_update: bool = False) -> ConversationModel:
+    conversation = repository.get(conversation_id, for_update=for_update)
     if conversation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=config.CONVERSATION_NOT_FOUND_MESSAGE)
     return conversation
@@ -70,16 +71,14 @@ def get_conversation(conversation_id: int, session: SessionDep, current_session:
 @protected_router.post("/conversations/{conversation_id}/messages", status_code=status.HTTP_202_ACCEPTED)
 def send_message(conversation_id: int, body: MessageCreate, session: SessionDep, current_session: CurrentSession) -> Message:
     repository = ConversationRepository(session, current_session.user_id)
-    conversation = require_conversation(repository, conversation_id)
+    conversation = require_conversation(repository, conversation_id, for_update=True)
     message = repository.insert_message(conversation, body.question)
     question_id = message.id
     folder_id = config.settings.yandex_folder_id
     api_key = config.settings.yandex_api_key
     if folder_id and api_key and api_key.get_secret_value().strip():
-        hr_repository = HRRepository(session)
-        enterprises = {item.id: item.name for item in hr_repository.get_enterprises()}
-        session.commit()
-        reply = answer_question(hr_repository, body.question, folder_id=folder_id, api_key=api_key, enterprises=enterprises)
+        with YandexClient(folder_id, api_key) as client:
+            reply = answer_question(HRRepository(session), client, conversation, body.question)
         if reply.content:
             repository.insert_message(
                 conversation, reply.content, role="assistant", analysis_plan=reply.analysis_plan,

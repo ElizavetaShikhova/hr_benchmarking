@@ -1,12 +1,12 @@
-import json
 from unittest.mock import Mock
 
 import pytest
-from pydantic import SecretStr
 
+from backend.models import Conversation, Enterprise
 from backend.repositories.hr_repository import HRRepository
 from backend.services import chat_service
 from backend.services.question_planner import Plan
+from backend.services.yandex_client import ModelResponse, YandexClient
 
 
 @pytest.mark.parametrize(("operation", "right", "value", "status"), [
@@ -33,17 +33,19 @@ def test_arithmetic_uses_operands_in_plan_order(operation, right, value, status)
     ({1: "Север"}, "Как изменилась средняя зарплата на Севере за сентябрь?", "С каким периодом сравнить зарплату?"),
     ({}, "Сравни предприятия", "Справочник предприятий пуст, пока сравнить их не получится."),
 ])
-def test_model_can_reply_without_calculating(monkeypatch, enterprises, question, clarification) -> None:
-    completion = Mock(return_value=json.dumps({"clarification": clarification}, ensure_ascii=False))
-    monkeypatch.setattr("backend.services.question_planner.request_completion", completion)
-    repository = Mock()
-    reply = chat_service.answer_question(
-        repository, question,
-        folder_id="test", api_key=SecretStr("test"), enterprises=enterprises,
-    )
-    completion.assert_called_once()
-    assert completion.call_args.kwargs["context"]["enterprises"] == enterprises
+def test_model_can_reply_without_calculating(enterprises, question, clarification) -> None:
+    client = Mock(spec=YandexClient)
+    client.respond.return_value = ModelResponse.model_validate({
+        "status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": clarification}]}],
+    })
+    repository = Mock(spec=HRRepository)
+    repository.get_enterprises.return_value = [Enterprise(id=i, name=name) for i, name in enterprises.items()]
+    conversation = Conversation(yandex_conversation_id="conv-test")
+    reply = chat_service.answer_question(repository, client, conversation, question)
+    client.respond.assert_called_once()
+    assert client.respond.call_args.args[:2] == ("conv-test", question)
     assert reply.content == clarification
     assert reply.result_data["status"] == "clarification_needed"
     assert reply.analysis_plan is None
-    assert not repository.mock_calls
+    client.create_conversation.assert_not_called()
+    assert len(repository.mock_calls) == 1

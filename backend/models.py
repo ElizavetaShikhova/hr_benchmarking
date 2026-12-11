@@ -145,6 +145,8 @@ class Conversation(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", name="fk_conversations_user_id"))
+    yandex_conversation_id: Mapped[Optional[str]] = mapped_column(unique=True)
+    yandex_catalog_hash: Mapped[Optional[str]] = mapped_column(String(64))
     title: Mapped[str] = mapped_column(server_default=config.DEFAULT_CONVERSATION_TITLE)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

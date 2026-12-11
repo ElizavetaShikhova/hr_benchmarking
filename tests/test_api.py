@@ -1,8 +1,11 @@
 import json
 import re
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from threading import Event
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -10,18 +13,17 @@ from fastapi.testclient import TestClient
 from polyfactory.factories.sqlalchemy_factory import SQLAlchemyFactory
 from polyfactory.fields import Ignore
 from pydantic import SecretStr
-from sqlalchemy import func, select
+from sqlalchemy import delete, event, func, select
 from sqlalchemy.orm import Session
 
 from backend import config
 from backend.api.auth import hash_token
+from backend.main import app
 from backend.manage_users import add_user, set_access
 from backend.models import (
     Absence, AuthSession, Conversation, Department, Dismissal, Employee, EmploymentHistory, Enterprise, HRMetricPlan,
     Message, Position, SalaryHistory, User,
 )
-from backend.services import chat_service
-from backend.services.question_planner import Plan
 
 
 class EnterpriseFactory(SQLAlchemyFactory[Enterprise]):
@@ -416,6 +418,55 @@ def test_send_message_persists_question_and_updates_conversation_order(auth_clie
     assert session.get(Message, message["id"]).content == question
 
 
+def model_tool(plan: dict, call_id: str = "hr-1") -> httpx.Response:
+    call = {"id": f"item-{call_id}", "type": "function_call", "call_id": call_id,
+            "name": "calculate_hr", "arguments": json.dumps(plan)}
+    return httpx.Response(200, json={"status": "completed", "output": [call]})
+
+
+def model_text(text: str) -> httpx.Response:
+    message = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}
+    return httpx.Response(200, json={"status": "completed", "output": [message]})
+
+
+def connect_yandex(monkeypatch, provider):
+    created = []
+    catalogs = {}
+    saved_outputs = []
+    monkeypatch.setattr(config.settings, "yandex_api_key", SecretStr("test-key"))
+    monkeypatch.setattr(config.settings, "yandex_folder_id", "test-folder")
+
+    def handle(transport, request):
+        body = json.loads(request.content)
+        assert request.url.host == "ai.api.cloud.yandex.net" and request.method == "POST"
+        assert request.headers["OpenAI-Project"] == "test-folder"
+        if request.url.path == "/v1/conversations":
+            system, catalog_item = body["items"]
+            assert system["role"] == "system" and "calculate_hr" in system["content"][0]["text"]
+            assert catalog_item["role"] == "user"
+            created.append(f"conv-{len(created) + 1}")
+            catalogs[created[-1]] = json.loads(catalog_item["content"][0]["text"].splitlines()[-1])
+            return httpx.Response(200, json={"id": created[-1]})
+        if request.url.path.endswith("/items"):
+            assert request.url.path.split("/")[3] in created
+            saved_outputs.extend(body["items"])
+            return httpx.Response(200, json={"data": []})
+        assert request.url.path == "/v1/responses" and body["conversation"] in created
+        assert body["model"] == "gpt://test-folder/yandexgpt-5.1" and "messages" not in body
+        assert "instructions" not in body and "Ты помогаешь" not in request.content.decode()
+        request.extensions["test_catalog"] = catalogs[body["conversation"]]
+        return provider(request)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+    return created, saved_outputs
+
+
+def calculated_data(body: dict) -> dict:
+    item, = body["input"]
+    assert item["type"] == "function_call_output" and item["call_id"] == "hr-1"
+    return json.loads(item["output"])
+
+
 @pytest.mark.parametrize(("operation", "source", "end", "expected", "reply"), [
     ("metric", "actual", "2026-09-30", 100 / 3, "Текучесть на Севере в сентябре составила 33,333333333333336 %."),
     ("median", "plan", "2026-09-30", 12.5, "Медиана плановой текучести за сентябрь составила 12,5 %."),
@@ -427,34 +478,31 @@ def test_chat_preserves_the_calculation_and_saves_the_models_reply(
     auth_client: TestClient, conversation: Conversation, monkeypatch: pytest.MonkeyPatch,
     operation: str, source: str, end: str, expected: float | None, reply: str | None,
 ) -> None:
-    monkeypatch.setattr(config.settings, "yandex_api_key", SecretStr("test-key"))
-    monkeypatch.setattr(config.settings, "yandex_folder_id", "test-folder")
     question = f"Какая текучесть за месяц по состоянию на {end}?"
     start = end[:8] + "01"
     status = "insufficient_data" if expected is None else "completed"
 
     def fake_provider(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        context = json.loads(body["messages"][-1]["content"])
-        assert context["question"] == question
-        if "response_format" in body:
+        if "tools" in body:
+            context = request.extensions["test_catalog"]
+            assert body["input"] == question
             north = next(int(key) for key, name in context["enterprises"].items() if name == "Север")
             scope = {"enterprise_id": north} if operation == "metric" else {"source": source, "enterprise_ids": "all"}
             step = {"operation": operation, "metric_code": "turnover_rate", "date_from": start, "date_to": end, **scope}
-            content = json.dumps({"steps": [step]})
+            return model_tool({"steps": [step]})
         else:
-            result = context["results"]
-            assert result["date_to"] == end
-            assert result["value"] == expected
-            assert result["operation"] == operation
+            result = calculated_data(body)["results"]
+            assert result["value"] == expected and result["unit"] == "%"
+            assert "date_to" not in result and "operation" not in result
+            if operation == "median":
+                assert {"sample_size", "missing_count", "observation_unit"} <= result.keys()
             if reply is None:
                 return httpx.Response(503)
             content = reply
-        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
+        return model_text(content)
 
-    create_client = httpx.Client
-    transport = httpx.MockTransport(fake_provider)
-    monkeypatch.setattr(chat_service.httpx, "Client", lambda **kwargs: create_client(transport=transport, **kwargs))
+    connect_yandex(monkeypatch, fake_provider)
     path = f"/api/v1/conversations/{conversation.id}"
     response = auth_client.post(f"{path}/messages", json={"question": question})
     assert response.status_code == 202
@@ -484,20 +532,20 @@ def test_chat_sends_computed_arithmetic_to_model(
     auth_client: TestClient, conversation: Conversation, monkeypatch: pytest.MonkeyPatch,
     arithmetic: str, field: str, expected: float,
 ) -> None:
-    monkeypatch.setattr(config.settings, "yandex_api_key", SecretStr("test-key"))
-    monkeypatch.setattr(config.settings, "yandex_folder_id", "test-folder")
     step = {"operation": "median", "metric_code": "turnover_rate", "enterprise_ids": "all",
             "date_from": "2026-09-01", "date_to": "2026-09-30"}
-    plan = Plan.model_validate({"steps": [{**step, "source": source} for source in ("actual", "plan")],
-                                "arithmetic": arithmetic})
-    monkeypatch.setattr(chat_service, "plan_question", lambda *args, **kwargs: plan)
+    plan = {"steps": [{**step, "source": source} for source in ("actual", "plan")], "arithmetic": arithmetic}
 
-    def complete(*args, context, **kwargs):
-        assert [row["value"] for row in context["results"]["steps"]] == [50 / 3, 12.5]
-        assert context["results"][field]["value"] == pytest.approx(expected)
-        return "Ответ модели"
+    def provider(request):
+        body = json.loads(request.content)
+        if "tools" in body:
+            return model_tool(plan)
+        results = calculated_data(body)["results"]
+        assert [row["value"] for row in results["steps"]] == [50 / 3, 12.5]
+        assert results[field]["value"] == pytest.approx(expected)
+        return model_text("Ответ модели")
 
-    monkeypatch.setattr(chat_service, "request_completion", complete)
+    connect_yandex(monkeypatch, provider)
     path = f"/api/v1/conversations/{conversation.id}"
     question = auth_client.post(f"{path}/messages", json={"question": "Сравни показатели"}).json()
     answer = auth_client.get(path).json()["messages"][-1]
@@ -517,59 +565,164 @@ def test_model_receives_values_for_each_candidate_and_interprets_them(
     auth_client: TestClient, conversation: Conversation, monkeypatch: pytest.MonkeyPatch,
     metric: str, values: list, reply: str,
 ) -> None:
-    monkeypatch.setattr(config.settings, "yandex_api_key", SecretStr("test-key"))
-    monkeypatch.setattr(config.settings, "yandex_folder_id", "test-folder")
     calls = []
 
     def provider(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        context = json.loads(body["messages"][-1]["content"])
+        context = request.extensions["test_catalog"] if "tools" in body else calculated_data(body)
         ids = {name: int(i) for i, name in context["enterprises"].items()}
         calls.append(context)
-        if "response_format" in body:
+        if "tools" in body:
             steps = [{"operation": "metric", "metric_code": code, "enterprise_id": ids[name],
                       "date_from": start, "date_to": end}
                      for code, start, end in [(metric, "2026-09-01", "2026-09-30"),
                                               ("average_salary", "2026-08-01", "2026-08-31")]
                      for name in ("Север", "Юг")]
-            content = json.dumps({"steps": steps})
+            return model_tool({"steps": steps})
         else:
             data = context["results"]
             assert set(data) == {"steps", "status"}
             rows = data["steps"]
-            assert all(set(row) == {"operation", "enterprise_id", "metric_code", "date_from", "date_to",
-                                    "unit", "value", "status"} for row in rows)
-            assert [row["enterprise_id"] for row in rows] == [ids["Север"], ids["Юг"]] * 2
-            assert [row["metric_code"] for row in rows] == [metric, metric, "average_salary", "average_salary"]
+            assert all(set(row) == {"unit", "value", "status"} for row in rows)
             assert [row["value"] for row in rows] == [*values, 170000 / 3, 60000]
             assert data["status"] == ("partial" if None in values else "completed")
             content = reply
-        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
+        return model_text(content)
 
-    create_client = httpx.Client
-    transport = httpx.MockTransport(provider)
-    monkeypatch.setattr(chat_service.httpx, "Client", lambda **kwargs: create_client(transport=transport, **kwargs))
+    connect_yandex(monkeypatch, provider)
     path = f"/api/v1/conversations/{conversation.id}"
     response = auth_client.post(f"{path}/messages", json={"question": "Где показатель выше и какая там зарплата за август?"})
     assert response.status_code == 202
     assert len(calls) == 2
     answer = auth_client.get(path).json()["messages"][-1]
     assert answer["content"] == reply
-    assert answer["result_data"] == {**calls[1]["results"], "question_id": response.json()["id"]}
+    assert answer["result_data"]["question_id"] == response.json()["id"]
+    assert answer["result_data"]["status"] == calls[1]["results"]["status"]
+    assert answer["result_data"]["steps"] == [params | row for params, row in
+                                             zip(answer["analysis_plan"]["steps"], calls[1]["results"]["steps"], strict=True)]
+
+
+def test_each_chat_reuses_its_cloud_conversation_after_a_calculation(auth_client, monkeypatch, session):
+    path = "/api/v1/conversations"
+    first, period, follow_up = "Сколько сотрудников приняли на Севере?", "За сентябрь 2026", "А за октябрь?"
+    requests = []
+
+    def provider(request):
+        body = json.loads(request.content)
+        requests.append((body["conversation"], body["input"]))
+        if "tools" not in body:
+            data = calculated_data(body)
+            assert list(data["enterprises"].values()) == ["Север"] and data["results"]["value"] == 1
+            return model_text("В сентябре на Севере приняли одного сотрудника.")
+        if body["input"] == period:
+            north = next(int(i) for i, name in request.extensions["test_catalog"]["enterprises"].items() if name == "Север")
+            return model_tool({"steps": [{"operation": "metric", "enterprise_id": north, "metric_code": "hires",
+                                         "date_from": "2026-09-01", "date_to": "2026-09-30"}]})
+        return model_text("За какой период?")
+
+    created, _ = connect_yandex(monkeypatch, provider)
+    own, other = (auth_client.post(path).json()["id"] for _ in range(2))
+    assert created == []
+    for chat_id, question in [(own, first), (other, "Другой чат"), (own, period), (own, follow_up)]:
+        assert auth_client.post(f"{path}/{chat_id}/messages", json={"question": question}).status_code == 202
+    assert len(created) == 2
+    own_cloud, other_cloud = created
+    assert requests[:3] == [(own_cloud, first), (other_cloud, "Другой чат"), (own_cloud, period)]
+    assert len(requests) == 5 and requests[3][0] == own_cloud and requests[4] == (own_cloud, follow_up)
+    session.expire_all()
+    assert session.get(Conversation, own).yandex_conversation_id == own_cloud
+    assert session.get(Conversation, other).yandex_conversation_id == other_cloud
+    own_history = auth_client.get(f"{path}/{own}").json()
+    assert "yandex_conversation_id" not in own_history
+    assert own_history["messages"][-3]["result_data"]["value"] == 1
+
+
+def test_simultaneous_first_messages_share_one_cloud_conversation(db_engine, monkeypatch):
+    token = uuid4().hex
+    with Session(db_engine) as setup, setup.begin():
+        user = User(email=f"{token}@example.com", password_hash="unused", is_active=True)
+        setup.add(user)
+        setup.flush()
+        user_id = user.id
+        setup.add(AuthSession(token_hash=hash_token(token), user_id=user_id,
+                              expires_at=datetime.now(timezone.utc) + timedelta(hours=1)))
+        chat = Conversation(user_id=user_id)
+        setup.add(chat)
+        setup.flush()
+        chat_id = chat.id
+
+    first_started, second_lock_requested = Event(), Event()
+    turns = []
+
+    def observe_lock(conn, cursor, statement, params, context, many):
+        if first_started.is_set() and "FOR UPDATE" in statement:
+            second_lock_requested.set()
+
+    def provider(request):
+        body = json.loads(request.content)
+        turns.append((body["conversation"], body["input"]))
+        if body["input"] == "Первый":
+            first_started.set()
+            assert second_lock_requested.wait(5)
+        return model_text("Уточните период.")
+
+    created, _ = connect_yandex(monkeypatch, provider)
+    event.listen(db_engine, "before_cursor_execute", observe_lock)
+    try:
+        path = f"/api/v1/conversations/{chat_id}/messages"
+        with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as client, ThreadPoolExecutor(2) as pool:
+            first = pool.submit(client.post, path, json={"question": "Первый"})
+            assert first_started.wait(5)
+            second = pool.submit(client.post, path, json={"question": "Второй"})
+            assert first.result().status_code == second.result().status_code == 202
+            assert [m["content"] for m in client.get(path.removesuffix("/messages")).json()["messages"]] == [
+                "Первый", "Уточните период.", "Второй", "Уточните период.",
+            ]
+        assert len(created) == 1 and turns == [(created[0], "Первый"), (created[0], "Второй")]
+    finally:
+        event.remove(db_engine, "before_cursor_execute", observe_lock)
+        with Session(db_engine) as cleanup, cleanup.begin():
+            cleanup.execute(delete(Message).where(Message.conversation_id == chat_id))
+            cleanup.execute(delete(Conversation).where(Conversation.id == chat_id))
+            cleanup.execute(delete(AuthSession).where(AuthSession.user_id == user_id))
+            cleanup.execute(delete(User).where(User.id == user_id))
+
+
+def test_failed_cloud_creation_can_be_retried_without_sending_the_question_twice(auth_client, monkeypatch):
+    chat_id = auth_client.post("/api/v1/conversations").json()["id"]
+    path = f"/api/v1/conversations/{chat_id}/messages"
+    monkeypatch.setattr(config.settings, "yandex_api_key", SecretStr("test-key"))
+    monkeypatch.setattr(config.settings, "yandex_folder_id", "test-folder")
+    requests = []
+
+    def unavailable(transport, request):
+        requests.append(request.url.path)
+        return httpx.Response(503)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", unavailable)
+    result = auth_client.post(path, json={"question": "Первый вопрос"}).json()
+    assert result["result_data"] == {"error": "model_unavailable"} and requests == ["/v1/conversations"]
+    questions = []
+
+    def provider(request):
+        questions.append(json.loads(request.content)["input"])
+        return model_text("За какой период?")
+
+    created, _ = connect_yandex(monkeypatch, provider)
+    assert auth_client.post(path, json={"question": "Новый вопрос"}).status_code == 202
+    assert len(created) == 1 and questions == ["Новый вопрос"]
 
 
 @pytest.mark.parametrize(("provider_status", "error", "expected_calls"), [
     (None, "model_unavailable", 1),
     (503, "model_unavailable", 1),
-    (200, "model_unavailable", 1),  # Invalid provider envelope.
-    (200, "invalid_plan", 2),  # Actual model text, but no executable plan after the repair.
+    (200, "model_unavailable", 1),
+    (200, "invalid_plan", 2),
 ])
 def test_chat_saves_only_question_and_error_when_model_cannot_return_a_plan(
     auth_client: TestClient, conversation: Conversation, monkeypatch: pytest.MonkeyPatch,
     provider_status: int | None, error: str, expected_calls: int,
 ) -> None:
-    monkeypatch.setattr(config.settings, "yandex_api_key", SecretStr("test-key"))
-    monkeypatch.setattr(config.settings, "yandex_folder_id", "test-folder")
 
     calls = 0
 
@@ -579,19 +732,18 @@ def test_chat_saves_only_question_and_error_when_model_cannot_return_a_plan(
         if provider_status is None:
             raise httpx.ReadTimeout("Ошибка соединения", request=request)
         if error == "invalid_plan":
-            return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]})
+            return model_tool({})
         return httpx.Response(provider_status, text="Служебное сообщение")
 
-    create_client = httpx.Client
-    transport = httpx.MockTransport(fake_provider)
-    monkeypatch.setattr(chat_service.httpx, "Client", lambda **kwargs: create_client(transport=transport, **kwargs))
+    created, saved_outputs = connect_yandex(monkeypatch, fake_provider)
     path = f"/api/v1/conversations/{conversation.id}"
     response = auth_client.post(f"{path}/messages", json={"question": "Какая текучесть?"})
 
     assert response.status_code == 202
-    assert calls == expected_calls
+    assert calls == expected_calls and len(created) == 1
+    assert [item["call_id"] for item in saved_outputs] == (["hr-1"] if error == "invalid_plan" else [])
     messages = auth_client.get(path).json()["messages"]
-    assert len(messages) == 3  # Two messages from the conversation fixture.
+    assert len(messages) == 3
     saved = messages[-1]
     assert saved == response.json()
     assert saved["role"] == "user"
