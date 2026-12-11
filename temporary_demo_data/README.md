@@ -28,7 +28,7 @@ uv run --locked python -m temporary_demo_data.expanded
 uv run --locked python -m temporary_demo_data.seed
 ```
 
-На демоданных в новой базе запрос `GET /api/v1/metrics/turnover_rate?enterprise_id=1&date_from=2026-09-01&date_to=2026-09-30` возвращает для «Севера» текучесть `33,3333%`.
+На демоданных в новой базе запрос `GET /api/v1/metrics/turnover_rate?enterprise_id=1&date_from=2026-09-01&date_to=2026-09-30` возвращает для «Севера» текучесть `100 / 3` процента (поле `"value": 33.333333333333336`).
 
 ## Проверка демоданных
 

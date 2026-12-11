@@ -1,12 +1,15 @@
+import json
 import re
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from polyfactory.factories.sqlalchemy_factory import SQLAlchemyFactory
 from polyfactory.fields import Ignore
+from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -17,6 +20,8 @@ from backend.models import (
     Absence, AuthSession, Conversation, Department, Dismissal, Employee, EmploymentHistory, Enterprise, HRMetricPlan,
     Message, Position, SalaryHistory, User,
 )
+from backend.services import chat_service
+from backend.services.question_planner import Plan
 
 
 class EnterpriseFactory(SQLAlchemyFactory[Enterprise]):
@@ -93,9 +98,9 @@ def test_metric_values_match_the_control_dataset(auth_client: TestClient) -> Non
     params = {"date_from": "2026-09-01", "date_to": "2026-09-30"}
     for code, north, south in [
         ("headcount", 3, 2), ("average_headcount", 3, 2), ("hires", 1, 0), ("dismissals", 1, 0),
-        ("turnover_rate", 33.3333, 0), ("voluntary_dismissal_share", 100, None),
-        ("average_salary", 60000, 60000), ("salary_change", 3333.33, 0),
-        ("absence_rate", 7.5758, 4.5455), ("average_tenure", 0.7319, 1.0787),
+        ("turnover_rate", 100 / 3, 0), ("voluntary_dismissal_share", 100, None),
+        ("average_salary", 60000, 60000), ("salary_change", 10000 / 3, 0),
+        ("absence_rate", 500 / 66, 200 / 44), ("average_tenure", (394 + 14 + 394) / 3 / 365.25, 394 / 365.25),
     ]:
         for enterprise, value in [("Север", north), ("Юг", south)]:
             query = {**params, "enterprise_id": enterprises[enterprise]}
@@ -105,7 +110,9 @@ def test_metric_values_match_the_control_dataset(auth_client: TestClient) -> Non
             assert response.status_code == 200, response.text
             result = response.json()
             assert result["metric_code"] == code
-            assert result["value"] == value
+            assert result["value"] == (pytest.approx(value, rel=1e-14) if value is not None else None)
+            if code == "headcount":
+                assert type(result["value"]) is int
             assert result["status"] == ("insufficient_data" if value is None else "completed")
 
 
@@ -117,8 +124,8 @@ def test_metrics_are_scoped_to_departments(auth_client: TestClient, session: Ses
     params = {"enterprise_id": north.id, "date_from": "2026-09-01", "date_to": "2026-09-30"}
     for department, code, value in [
         ("Производство", "average_headcount", 2.5), ("Производство", "average_salary", 66000),
-        ("Производство", "absence_rate", 9.0909), ("Администрация", "hires", 0),
-        ("Администрация", "average_salary", 30000), ("Администрация", "average_tenure", 1.0787),
+        ("Производство", "absence_rate", 500 / 55), ("Администрация", "hires", 0),
+        ("Администрация", "average_salary", 30000), ("Администрация", "average_tenure", 394 / 365.25),
         ("Производство", "turnover_rate", 40.0), ("Администрация", "turnover_rate", 0.0),
     ]:
         query = {**params, "department_id": departments[department]}
@@ -134,7 +141,7 @@ def test_metrics_validate_ranges_and_report_insufficient_data(auth_client: TestC
     params = {"enterprise_id": north.id, "date_to": "2026-09-05"}
     for code, extra, status_code in [
         ("unknown", {}, 404), ("headcount", {"department_id": foreign_department}, 404),
-        ("hires", {"date_from": "2026-09-06"}, 422), ("salary_change", {}, 422),
+        ("hires", {"date_from": "2026-09-06"}, 422),
         ("salary_change", {"comparison_date_from": "2026-08-01"}, 422),
         ("salary_change", {"comparison_date_from": "2026-08-31", "comparison_date_to": "2026-08-01"}, 422),
     ]:
@@ -154,11 +161,13 @@ def test_statistics_aggregates_catalog_metrics_for_selected_enterprises(auth_cli
     session.add(empty)
     session.flush()
     query = {"metric_code": "headcount", "enterprise_ids": [south, north, empty.id, north], "date_to": "2026-09-30"}
-    for operation, expected in [("mean", 1.6667), ("median", 2), ("min", 0), ("max", 3), ("sum", 5), ("count", 3)]:
+    for operation, expected in [("mean", 5 / 3), ("median", 2), ("min", 0), ("max", 3), ("sum", 5), ("count", 3)]:
         response = auth_client.post(f"/api/v1/statistics/{operation}", json=query)
         assert response.status_code == 200, response.text
         result = response.json()
         assert result["value"] == expected
+        if operation == "count":
+            assert type(result["value"]) is int
         assert result["enterprise_ids"] == sorted([north, south, empty.id])
         assert result["date_from"] == query["date_to"]
         assert (result["observation_unit"], result["sample_size"], result["missing_count"]) == ("enterprise", 3, 0)
@@ -169,7 +178,7 @@ def test_statistics_aggregates_catalog_metrics_for_selected_enterprises(auth_cli
 
 def test_statistics_uses_employee_days_for_pooled_salary(auth_client: TestClient, session: Session) -> None:
     query = {"enterprise_ids": "all", "date_from": "2026-08-01", "date_to": "2026-08-31"}
-    for code, expected in [("salary", (58000, "employee_day", 155)), ("average_salary", (58333.33, "enterprise", 2))]:
+    for code, expected in [("salary", (58000, "employee_day", 155)), ("average_salary", (175000 / 3, "enterprise", 2))]:
         response = auth_client.post("/api/v1/statistics/mean", json={**query, "metric_code": code})
         assert response.status_code == 200, response.text
         result = response.json()
@@ -219,11 +228,22 @@ def test_statistics_rejects_invalid_parameters(auth_client: TestClient) -> None:
     for updates, status_code in [
         ({"metric_code": "unknown"}, 422), ({"enterprise_ids": []}, 422),
         ({"enterprise_ids": [999999]}, 404), ({"date_from": "2026-09-02"}, 422),
-        ({"metric_code": "salary_change"}, 422), ({"metric_code": "salary", "source": "plan"}, 422),
+        ({"metric_code": "salary", "source": "plan"}, 422),
     ]:
         response = auth_client.post("/api/v1/statistics/mean", json={**query, **updates})
         assert response.status_code == status_code, response.text
     assert auth_client.post("/api/v1/statistics/unknown", json=query).status_code == 422
+
+
+def test_missing_salary_comparison_yields_no_value(auth_client: TestClient) -> None:
+    enterprise = auth_client.get("/api/v1/enterprises").json()[0]["id"]
+    dates = {"date_from": "2026-09-01", "date_to": "2026-09-30"}
+    metric = auth_client.get("/api/v1/metrics/salary_change", params={"enterprise_id": enterprise, **dates})
+    mean = auth_client.post("/api/v1/statistics/mean", json={"enterprise_ids": [enterprise], "metric_code": "salary_change", **dates})
+    for response in (metric, mean):
+        assert response.status_code == 200
+        assert response.json()["value"] is None
+        assert response.json()["status"] == "insufficient_data"
 
 
 def test_rehire_after_dismissal_counts_as_a_hire_and_restarts_tenure(auth_client: TestClient, session: Session) -> None:
@@ -233,7 +253,7 @@ def test_rehire_after_dismissal_counts_as_a_hire_and_restarts_tenure(auth_client
     session.flush()
     north = session.scalars(select(Enterprise).where(Enterprise.name == "Север")).one()
     params = {"enterprise_id": north.id, "date_from": "2026-09-01", "date_to": "2026-09-30"}
-    for code, value in [("hires", 2), ("average_tenure", 0.5585)]:
+    for code, value in [("hires", 2), ("average_tenure", (394 + 14 + 394 + 14) / 4 / 365.25)]:
         response = auth_client.get(f"/api/v1/metrics/{code}", params=params)
         assert response.status_code == 200, response.text
         assert response.json()["value"] == value
@@ -251,7 +271,7 @@ def test_overlapping_salary_and_absence_records_and_incomplete_pay(auth_client: 
     session.flush()
     north = session.scalars(select(Enterprise).where(Enterprise.name == "Север")).one()
     params = {"enterprise_id": north.id, "date_to": day.isoformat()}
-    for code, value in [("average_salary", 70000), ("absence_rate", 33.3333)]:
+    for code, value in [("average_salary", 70000), ("absence_rate", 100 / 3)]:
         response = auth_client.get(f"/api/v1/metrics/{code}", params=params)
         assert response.status_code == 200, response.text
         assert response.json()["value"] == value
@@ -267,7 +287,7 @@ def test_overlapping_salary_and_absence_records_and_incomplete_pay(auth_client: 
     assert salary.json()["value"] is None
     absence = auth_client.get("/api/v1/metrics/absence_rate", params=params)
     assert absence.status_code == 200, absence.text
-    assert absence.json()["value"] == 33.3333
+    assert absence.json()["value"] == 100 / 3
 
 
 def test_nan_salary_is_treated_as_missing(auth_client: TestClient, session: Session) -> None:
@@ -394,6 +414,190 @@ def test_send_message_persists_question_and_updates_conversation_order(auth_clie
     assert auth_client.get("/api/v1/conversations").json()[0]["id"] == conversation.id
     session.expire_all()
     assert session.get(Message, message["id"]).content == question
+
+
+@pytest.mark.parametrize(("operation", "source", "end", "expected", "reply"), [
+    ("metric", "actual", "2026-09-30", 100 / 3, "Текучесть на Севере в сентябре составила 33,333333333333336 %."),
+    ("median", "plan", "2026-09-30", 12.5, "Медиана плановой текучести за сентябрь составила 12,5 %."),
+    ("median", "plan", "2026-12-31", None, "В базе нет плановых значений текучести за декабрь."),
+    ("metric", "actual", "2026-09-30", 100 / 3, None),
+    ("metric", "actual", "2026-09-30", 100 / 3, "  "),
+])
+def test_chat_preserves_the_calculation_and_saves_the_models_reply(
+    auth_client: TestClient, conversation: Conversation, monkeypatch: pytest.MonkeyPatch,
+    operation: str, source: str, end: str, expected: float | None, reply: str | None,
+) -> None:
+    monkeypatch.setattr(config.settings, "yandex_api_key", SecretStr("test-key"))
+    monkeypatch.setattr(config.settings, "yandex_folder_id", "test-folder")
+    question = f"Какая текучесть за месяц по состоянию на {end}?"
+    start = end[:8] + "01"
+    status = "insufficient_data" if expected is None else "completed"
+
+    def fake_provider(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        context = json.loads(body["messages"][-1]["content"])
+        assert context["question"] == question
+        if "response_format" in body:
+            north = next(int(key) for key, name in context["enterprises"].items() if name == "Север")
+            scope = {"enterprise_id": north} if operation == "metric" else {"source": source, "enterprise_ids": "all"}
+            step = {"operation": operation, "metric_code": "turnover_rate", "date_from": start, "date_to": end, **scope}
+            content = json.dumps({"steps": [step]})
+        else:
+            result = context["results"]
+            assert result["date_to"] == end
+            assert result["value"] == expected
+            assert result["operation"] == operation
+            if reply is None:
+                return httpx.Response(503)
+            content = reply
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
+
+    create_client = httpx.Client
+    transport = httpx.MockTransport(fake_provider)
+    monkeypatch.setattr(chat_service.httpx, "Client", lambda **kwargs: create_client(transport=transport, **kwargs))
+    path = f"/api/v1/conversations/{conversation.id}"
+    response = auth_client.post(f"{path}/messages", json={"question": question})
+    assert response.status_code == 202
+    messages = auth_client.get(path).json()["messages"]
+    saved = messages[-1]
+    if reply and reply.strip():
+        assert messages[-2] == response.json()
+        assert saved["role"] == "assistant"
+        assert saved["content"] == reply
+        assert saved["result_data"]["question_id"] == response.json()["id"]
+    else:
+        assert saved == response.json()
+        assert saved["role"] == "user"
+        assert saved["content"] == question
+        assert saved["result_data"]["error"] == "model_unavailable"
+    assert saved["analysis_plan"]["operation"] == operation
+    assert saved["analysis_plan"]["date_from"] == start
+    assert saved["result_data"]["status"] == status
+    assert saved["result_data"]["value"] == expected
+
+
+@pytest.mark.parametrize(("arithmetic", "field", "expected"), [
+    ("add", "sum", 175 / 6), ("subtract", "difference", 25 / 6), ("multiply", "product", 625 / 3),
+    ("divide", "ratio", 4 / 3),
+])
+def test_chat_sends_computed_arithmetic_to_model(
+    auth_client: TestClient, conversation: Conversation, monkeypatch: pytest.MonkeyPatch,
+    arithmetic: str, field: str, expected: float,
+) -> None:
+    monkeypatch.setattr(config.settings, "yandex_api_key", SecretStr("test-key"))
+    monkeypatch.setattr(config.settings, "yandex_folder_id", "test-folder")
+    step = {"operation": "median", "metric_code": "turnover_rate", "enterprise_ids": "all",
+            "date_from": "2026-09-01", "date_to": "2026-09-30"}
+    plan = Plan.model_validate({"steps": [{**step, "source": source} for source in ("actual", "plan")],
+                                "arithmetic": arithmetic})
+    monkeypatch.setattr(chat_service, "plan_question", lambda *args, **kwargs: plan)
+
+    def complete(*args, context, **kwargs):
+        assert [row["value"] for row in context["results"]["steps"]] == [50 / 3, 12.5]
+        assert context["results"][field]["value"] == pytest.approx(expected)
+        return "Ответ модели"
+
+    monkeypatch.setattr(chat_service, "request_completion", complete)
+    path = f"/api/v1/conversations/{conversation.id}"
+    question = auth_client.post(f"{path}/messages", json={"question": "Сравни показатели"}).json()
+    answer = auth_client.get(path).json()["messages"][-1]
+    assert answer["content"] == "Ответ модели"
+    assert answer["analysis_plan"][arithmetic] == [1, 2]
+    assert answer["result_data"]["question_id"] == question["id"]
+    assert answer["result_data"]["status"] == "completed"
+    assert answer["result_data"][field]["value"] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(("metric", "values", "reply"), [
+    ("turnover_rate", [100 / 3, 0], "Выше на Севере."),
+    ("average_salary", [60000, 60000], "В сентябре значения равны у Севера и Юга."),
+    ("voluntary_dismissal_share", [100, None], "По Югу нет значения для сравнения."),
+])
+def test_model_receives_values_for_each_candidate_and_interprets_them(
+    auth_client: TestClient, conversation: Conversation, monkeypatch: pytest.MonkeyPatch,
+    metric: str, values: list, reply: str,
+) -> None:
+    monkeypatch.setattr(config.settings, "yandex_api_key", SecretStr("test-key"))
+    monkeypatch.setattr(config.settings, "yandex_folder_id", "test-folder")
+    calls = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        context = json.loads(body["messages"][-1]["content"])
+        ids = {name: int(i) for i, name in context["enterprises"].items()}
+        calls.append(context)
+        if "response_format" in body:
+            steps = [{"operation": "metric", "metric_code": code, "enterprise_id": ids[name],
+                      "date_from": start, "date_to": end}
+                     for code, start, end in [(metric, "2026-09-01", "2026-09-30"),
+                                              ("average_salary", "2026-08-01", "2026-08-31")]
+                     for name in ("Север", "Юг")]
+            content = json.dumps({"steps": steps})
+        else:
+            data = context["results"]
+            assert set(data) == {"steps", "status"}
+            rows = data["steps"]
+            assert all(set(row) == {"operation", "enterprise_id", "metric_code", "date_from", "date_to",
+                                    "unit", "value", "status"} for row in rows)
+            assert [row["enterprise_id"] for row in rows] == [ids["Север"], ids["Юг"]] * 2
+            assert [row["metric_code"] for row in rows] == [metric, metric, "average_salary", "average_salary"]
+            assert [row["value"] for row in rows] == [*values, 170000 / 3, 60000]
+            assert data["status"] == ("partial" if None in values else "completed")
+            content = reply
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
+
+    create_client = httpx.Client
+    transport = httpx.MockTransport(provider)
+    monkeypatch.setattr(chat_service.httpx, "Client", lambda **kwargs: create_client(transport=transport, **kwargs))
+    path = f"/api/v1/conversations/{conversation.id}"
+    response = auth_client.post(f"{path}/messages", json={"question": "Где показатель выше и какая там зарплата за август?"})
+    assert response.status_code == 202
+    assert len(calls) == 2
+    answer = auth_client.get(path).json()["messages"][-1]
+    assert answer["content"] == reply
+    assert answer["result_data"] == {**calls[1]["results"], "question_id": response.json()["id"]}
+
+
+@pytest.mark.parametrize(("provider_status", "error", "expected_calls"), [
+    (None, "model_unavailable", 1),
+    (503, "model_unavailable", 1),
+    (200, "model_unavailable", 1),  # Invalid provider envelope.
+    (200, "invalid_plan", 2),  # Actual model text, but no executable plan after the repair.
+])
+def test_chat_saves_only_question_and_error_when_model_cannot_return_a_plan(
+    auth_client: TestClient, conversation: Conversation, monkeypatch: pytest.MonkeyPatch,
+    provider_status: int | None, error: str, expected_calls: int,
+) -> None:
+    monkeypatch.setattr(config.settings, "yandex_api_key", SecretStr("test-key"))
+    monkeypatch.setattr(config.settings, "yandex_folder_id", "test-folder")
+
+    calls = 0
+
+    def fake_provider(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if provider_status is None:
+            raise httpx.ReadTimeout("Ошибка соединения", request=request)
+        if error == "invalid_plan":
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]})
+        return httpx.Response(provider_status, text="Служебное сообщение")
+
+    create_client = httpx.Client
+    transport = httpx.MockTransport(fake_provider)
+    monkeypatch.setattr(chat_service.httpx, "Client", lambda **kwargs: create_client(transport=transport, **kwargs))
+    path = f"/api/v1/conversations/{conversation.id}"
+    response = auth_client.post(f"{path}/messages", json={"question": "Какая текучесть?"})
+
+    assert response.status_code == 202
+    assert calls == expected_calls
+    messages = auth_client.get(path).json()["messages"]
+    assert len(messages) == 3  # Two messages from the conversation fixture.
+    saved = messages[-1]
+    assert saved == response.json()
+    assert saved["role"] == "user"
+    assert saved["content"] == "Какая текучесть?"
+    assert saved["analysis_plan"] is None
+    assert saved["result_data"] == {"error": error}
 
 
 def test_unknown_ids_return_404_without_creating_messages(auth_client: TestClient, session: Session) -> None:

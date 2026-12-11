@@ -117,8 +117,6 @@ class StatisticsQuery(MetricPeriod):
     def validate_feature(self) -> "StatisticsQuery":
         if feature_unit(self.metric_code, self.source) is None:
             raise ValueError("Неизвестный признак для выбранного источника.")
-        if self.source == "actual" and self.metric_code == "salary_change" and self.comparison_period is None:
-            raise ValueError("Для изменения зарплаты укажите период сравнения.")
         return self
 
     @property
@@ -126,15 +124,6 @@ class StatisticsQuery(MetricPeriod):
         return StatisticsParameters(
             self.metric_code, self.enterprise_ids, self.period_start, self.date_to, self.source, self.comparison_period,
         )
-
-
-class MetricResult(BaseModel):
-    metric_code: str
-    unit: str
-    date_from: date
-    date_to: date
-    status: Literal["completed", "insufficient_data"]
-    value: Optional[Union[int, float]]
 
 
 class ErrorResponse(BaseModel):

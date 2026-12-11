@@ -12,11 +12,11 @@ dependencies = [
     "psycopg[binary]>=3.2,<4",
     "email-validator>=2.2,<3",
     "pwdlib[argon2]>=0.2,<1",
+    "httpx>=0.28,<1",
 ]
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28,<1",
     "polyfactory>=2.22,<4",
     "pytest>=8.4,<11",
     "ruff>=0.15,<1",

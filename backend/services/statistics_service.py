@@ -5,9 +5,11 @@ from decimal import Decimal
 from statistics import mean, median
 from typing import Literal, Optional, Union
 
+from pydantic.dataclasses import dataclass as validated_dataclass
+
 from backend.config import METRICS_BY_CODE
 from backend.repositories.hr_repository import HRRepository
-from backend.services.analytics_service import calculate_metric, format_metric_value
+from backend.services.analytics_service import calculate_metric
 
 StatisticOperation = Literal["mean", "median", "min", "max", "sum", "count"]
 StatisticSource = Literal["actual", "plan"]
@@ -33,7 +35,7 @@ class StatisticsParameters:
     comparison: Optional[tuple[date, date]] = None
 
 
-@dataclass(frozen=True)
+@validated_dataclass(frozen=True)
 class StatisticsResult:
     metric_code: str
     source: StatisticSource
@@ -102,7 +104,7 @@ def _summarize(
         date_from=start, date_to=end,
         observation_unit=observation_unit, unit=unit, sample_size=sample_size,
         missing_count=(observed if expected is None else expected) - sample_size,
-        status="completed" if result is not None else "insufficient_data", value=format_metric_value(result, unit),
+        status="completed" if result is not None else "insufficient_data", value=result,
     )
 
 
@@ -128,3 +130,13 @@ def calculate_sum(repository: HRRepository, parameters: StatisticsParameters) ->
 
 def calculate_count(repository: HRRepository, parameters: StatisticsParameters) -> Optional[StatisticsResult]:
     return _summarize(repository, parameters, "count", len)
+
+
+STATISTIC_HANDLERS = {
+    "mean": calculate_mean,
+    "median": calculate_median,
+    "min": calculate_min,
+    "max": calculate_max,
+    "sum": calculate_sum,
+    "count": calculate_count,
+}

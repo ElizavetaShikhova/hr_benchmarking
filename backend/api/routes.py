@@ -12,29 +12,21 @@ from backend.api.schemas import (
     MessageCreate,
     Metric,
     MetricQuery,
-    MetricResult,
     ReferenceItem,
     StatisticsQuery,
 )
 from backend.models import Conversation as ConversationModel
 from backend.repositories.conversation_repository import ConversationRepository
 from backend.repositories.hr_repository import HRRepository
-from backend.services.analytics_service import calculate_metric, format_metric_value
 from backend.services import statistics_service
+from backend.services.chat_service import answer_question
+from backend.services.analytics_service import MetricResult, calculate_metric_result
 
 router = APIRouter(prefix=config.API_PREFIX)
 protected_router = APIRouter(
     dependencies=[Depends(get_current_session)],
     responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
 )
-STATISTIC_HANDLERS = {
-    "mean": statistics_service.calculate_mean,
-    "median": statistics_service.calculate_median,
-    "min": statistics_service.calculate_min,
-    "max": statistics_service.calculate_max,
-    "sum": statistics_service.calculate_sum,
-    "count": statistics_service.calculate_count,
-}
 
 
 def require_conversation(repository: ConversationRepository, conversation_id: int) -> ConversationModel:
@@ -80,6 +72,23 @@ def send_message(conversation_id: int, body: MessageCreate, session: SessionDep,
     repository = ConversationRepository(session, current_session.user_id)
     conversation = require_conversation(repository, conversation_id)
     message = repository.insert_message(conversation, body.question)
+    question_id = message.id
+    folder_id = config.settings.yandex_folder_id
+    api_key = config.settings.yandex_api_key
+    if folder_id and api_key and api_key.get_secret_value().strip():
+        hr_repository = HRRepository(session)
+        enterprises = {item.id: item.name for item in hr_repository.get_enterprises()}
+        session.commit()
+        reply = answer_question(hr_repository, body.question, folder_id=folder_id, api_key=api_key, enterprises=enterprises)
+        if reply.content:
+            repository.insert_message(
+                conversation, reply.content, role="assistant", analysis_plan=reply.analysis_plan,
+                result_data={**reply.result_data, "question_id": question_id},
+            )
+        else:
+            message.analysis_plan = reply.analysis_plan
+            message.result_data = reply.result_data
+
     response = Message.model_validate(message)
     session.commit()
     return response
@@ -104,27 +113,20 @@ def list_metrics() -> list[Metric]:
 
 @protected_router.get("/metrics/{metric_code}")
 def get_metric(metric_code: str, query: Annotated[MetricQuery, Query()], session: SessionDep) -> MetricResult:
-    metric = config.METRICS_BY_CODE.get(metric_code)
-    if metric is None:
+    if metric_code not in config.METRICS_BY_CODE:
         raise HTTPException(status_code=404, detail="HR-показатель не найден.")
-    comparison = query.comparison_period
-    if metric_code == "salary_change" and comparison is None:
-        raise HTTPException(status_code=422, detail="Для изменения зарплаты укажите период сравнения.")
 
     repository = HRRepository(session)
     require_hr_scope(repository, query.enterprise_id, query.department_id)
-    result = calculate_metric(repository, metric_code, query.enterprise_id, query.department_id,
-                              query.period_start, query.date_to, comparison)
-    value = format_metric_value(result, metric["unit"])
-    return MetricResult(metric_code=metric_code, unit=metric["unit"], date_from=query.period_start, date_to=query.date_to,
-                        value=value, status="completed" if value is not None else "insufficient_data")
+    return calculate_metric_result(repository, metric_code, query.enterprise_id, query.period_start, query.date_to,
+                                  department_id=query.department_id, comparison=query.comparison_period)
 
 
 @protected_router.post("/statistics/{operation}")
 def get_statistics(
     operation: statistics_service.StatisticOperation, body: StatisticsQuery, session: SessionDep,
 ) -> statistics_service.StatisticsResult:
-    result = STATISTIC_HANDLERS[operation](HRRepository(session), body.parameters)
+    result = statistics_service.STATISTIC_HANDLERS[operation](HRRepository(session), body.parameters)
     if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=config.ENTERPRISE_NOT_FOUND_MESSAGE)
     return result

@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from backend.config import settings
 from backend.database import engine, get_session
 from backend.main import app
 from backend.models import Conversation, Message
@@ -19,16 +20,15 @@ def db_engine() -> Iterator[Engine]:
 @pytest.fixture
 def session(db_engine: Engine) -> Iterator[Session]:
     with db_engine.connect() as connection:
-        transaction = connection.begin()
-        try:
-            with Session(bind=connection, join_transaction_mode="create_savepoint") as session:
-                yield session
-        finally:
-            transaction.rollback()
+        # Closing the connection rolls back this outer transaction, including released savepoints.
+        connection.begin()
+        with Session(bind=connection, join_transaction_mode="create_savepoint") as session:
+            yield session
 
 
 @pytest.fixture
 def client(session: Session, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    monkeypatch.setattr(settings, "yandex_api_key", None)
     monkeypatch.setitem(app.dependency_overrides, get_session, lambda: session)
     with TestClient(app) as client:
         yield client

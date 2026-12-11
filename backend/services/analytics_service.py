@@ -2,18 +2,35 @@ from collections.abc import Iterable
 from datetime import date
 from decimal import Decimal
 from itertools import groupby
-from operator import itemgetter
-from typing import Optional, Union
+from math import isfinite
+from operator import add, itemgetter, mul, sub, truediv
+from typing import Literal, NotRequired, Optional, TypedDict, Union
 
-from backend.config import METRIC_DECIMAL_PLACES, TURNOVER_METRIC_CODE
+from pydantic import BaseModel
+
+from backend.config import METRICS_BY_CODE, TURNOVER_METRIC_CODE
 from backend.repositories.hr_repository import HRRepository
 
 
-def format_metric_value(value: Optional[Union[int, Decimal]], unit: str) -> Optional[Union[int, float]]:
-    if isinstance(value, Decimal):
-        precision = 2 if unit == "руб." else METRIC_DECIMAL_PLACES
-        return float(round(value, precision))
-    return value
+ArithmeticOperation = Literal["add", "subtract", "multiply", "divide"]
+_OPERATORS = {"add": add, "subtract": sub, "multiply": mul, "divide": truediv}
+
+
+class MetricValue(TypedDict):
+    value: int | float | None
+    reason: NotRequired[str]
+
+
+def combine_metric_values(operation: ArithmeticOperation, left: int | float | None, right: int | float | None) -> MetricValue:
+    if operation == "divide" and right == 0:
+        return {"value": None, "reason": "division_by_zero"}
+    if left is None or right is None:
+        return {"value": None}
+
+    result = float(_OPERATORS[operation](Decimal(str(left)), Decimal(str(right))))
+    if not isfinite(result):
+        return {"value": None, "reason": "numeric_overflow"}
+    return {"value": result}
 
 
 def _average_tenure(periods: Iterable[tuple[int, date, date, Optional[bool]]], as_of: date) -> Optional[Decimal]:
@@ -54,11 +71,29 @@ def calculate_metric(
         return Decimal(counts.dismissals * period_days * 100) / counts.employee_days if counts.employee_days else None
     if metric_code == "average_salary":
         return repository.get_average_salary(*period)
-    if metric_code == "salary_change" and comparison is not None:
-        return repository.get_salary_change(*period, comparison)
+    if metric_code == "salary_change":
+        return repository.get_salary_change(*period, comparison) if comparison is not None else None
     if metric_code == "absence_rate":
         absent, scheduled = repository.count_absence_days(*period)
         return Decimal(absent * 100) / scheduled if scheduled else None
     if metric_code == "average_tenure":
         return _average_tenure(repository.get_tenure_periods(*scope, end), end)
     raise ValueError(f"Unsupported metric request: {metric_code}")
+
+
+class MetricResult(BaseModel):
+    metric_code: str
+    unit: str
+    date_from: date
+    date_to: date
+    status: Literal["completed", "insufficient_data"]
+    value: Optional[Union[int, float]]
+
+
+def calculate_metric_result(
+    repository: HRRepository, metric_code: str, enterprise_id: int, start: date, end: date, *,
+    department_id: Optional[int] = None, comparison: Optional[tuple[date, date]] = None,
+) -> MetricResult:
+    value = calculate_metric(repository, metric_code, enterprise_id, department_id, start, end, comparison)
+    return MetricResult(metric_code=metric_code, unit=METRICS_BY_CODE[metric_code]["unit"], date_from=start, date_to=end,
+                        value=value, status="completed" if value is not None else "insufficient_data")

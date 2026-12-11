@@ -1,6 +1,7 @@
+from contextlib import suppress
 from typing import Annotated
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
@@ -16,17 +17,17 @@ class Settings(BaseSettings):
         validation_alias="DATABASE_URL",
         repr=False,
     )
+    yandex_folder_id: str | None = Field(default=None, validation_alias="YANDEX_FOLDER_ID")
+    yandex_api_key: SecretStr | None = Field(default=None, validation_alias="YANDEX_API_KEY", repr=False)
 
     @field_validator("database_url", mode="before")
     @classmethod
     def parse_database_url(cls, value: str | URL) -> URL:
-        try:
+        with suppress(ArgumentError, ValueError):
             url = make_url(value)
-        except (ArgumentError, ValueError):
-            raise ValueError("Укажите корректную строку подключения PostgreSQL.") from None
-        if url.get_backend_name() != "postgresql":
-            raise ValueError("Укажите строку подключения PostgreSQL.")
-        return url
+            if url.get_backend_name() == "postgresql":
+                return url
+        raise ValueError("Проверьте строку подключения PostgreSQL в DATABASE_URL.")
 
 
 settings = Settings()
@@ -40,7 +41,6 @@ CONVERSATION_NOT_FOUND_MESSAGE = "Диалог не найден."
 ENTERPRISE_NOT_FOUND_MESSAGE = "Предприятие не найдено."
 DEPARTMENT_NOT_FOUND_MESSAGE = "Подразделение не найдено в указанном предприятии."
 TURNOVER_METRIC_CODE = "turnover_rate"
-METRIC_DECIMAL_PLACES = 4
 METRICS = (
     {"code": "headcount", "name": "Численность на дату", "unit": "чел."},
     {"code": "average_headcount", "name": "Средняя численность за период", "unit": "чел."},
