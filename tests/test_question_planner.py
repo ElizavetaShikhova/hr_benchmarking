@@ -63,7 +63,9 @@ def test_model_can_repair_invalid_tool_call_and_choose_operand_order(bad_argumen
     assert calls[0] == question
     correction, = calls[1]
     assert correction["type"] == "function_call_output" and correction["call_id"] == "1"
-    assert "error" in json.loads(correction["output"])
+    expected = ("Неверные аргументы calculate_hr. Сверься со схемой функции и повтори вызов."
+                if name == "calculate_hr" else "Нужен один вызов calculate_hr со всеми шагами.")
+    assert json.loads(correction["output"]) == {"error": expected}
     assert decision.plan == Plan.model_validate(good)
     assert decision.call_id == "2"
 

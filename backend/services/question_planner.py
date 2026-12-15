@@ -146,11 +146,14 @@ def plan_question(
         if not calls:
             return ChatReply(None, {"error": "model_unavailable"})
         if len(calls) == 1 and calls[0].name == TOOL_NAME:
+            call = calls[0]
             with suppress(ValidationError):
-                plan = Plan.model_validate_json(calls[0].arguments)
+                plan = Plan.model_validate_json(call.arguments)
                 if plan.explicit_enterprise_ids <= enterprises.keys():
-                    return RequestedCalculation(plan, calls[0].call_id)
-        error = {"error": "Вызови calculate_hr один раз со всеми шагами по схеме и ID из справочника."}
+                    return RequestedCalculation(plan, call.call_id)
+            error = {"error": "Неверные аргументы calculate_hr. Сверься со схемой функции и повтори вызов."}
+        else:
+            error = {"error": "Нужен один вызов calculate_hr со всеми шагами."}
         inputs = [tool_result(call.call_id, error) for call in calls]
     client.add_items(conversation_id, inputs)
     return ChatReply(None, {"error": "invalid_plan"})

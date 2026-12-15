@@ -524,6 +524,39 @@ def test_chat_preserves_the_calculation_and_saves_the_models_reply(
     assert saved["result_data"]["value"] == expected
 
 
+def test_chat_retries_invalid_arguments_before_calculating_partial_result(auth_client, conversation, monkeypatch):
+    question = "Покажи фактическую и плановую текучесть Севера за ноябрь 2026 года и их разницу."
+    reply = "Фактическая текучесть — 0 %. План отсутствует, поэтому отклонение рассчитать нельзя."
+    period = {"metric_code": "turnover_rate", "date_from": "2026-11-01", "date_to": "2026-11-30"}
+
+    def provider(request):
+        body = json.loads(request.content)
+        north = next(int(i) for i, name in request.extensions["test_catalog"]["enterprises"].items() if name == "Север")
+        actual = {**period, "operation": "metric", "enterprise_id": north}
+        if body["input"] == question:
+            return model_tool({"arithmetic": "subtract", "steps": [{**actual, "source": s} for s in ("actual", "plan")]},
+                              call_id="invalid")
+        output, = body["input"]
+        data = json.loads(output["output"])
+        if output["call_id"] == "invalid":
+            assert data == {"error": "Неверные аргументы calculate_hr. Сверься со схемой функции и повтори вызов."}
+            target = {**period, "operation": "mean", "source": "plan", "enterprise_ids": [north]}
+            return model_tool({"arithmetic": "subtract", "steps": [actual, target]}, call_id="corrected")
+        assert output["call_id"] == "corrected" and "tools" not in body
+        assert [step["value"] for step in data["results"]["steps"]] == [0, None]
+        assert data["results"]["difference"]["value"] is None
+        return model_text(reply)
+
+    connect_yandex(monkeypatch, provider)
+    path = f"/api/v1/conversations/{conversation.id}"
+    sent = auth_client.post(f"{path}/messages", json={"question": question})
+    assert sent.status_code == 202
+    answer = auth_client.get(path).json()["messages"][-1]
+    assert answer["role"] == "assistant" and answer["content"] == reply
+    assert answer["result_data"]["status"] == "partial"
+    assert answer["result_data"]["question_id"] == sent.json()["id"]
+
+
 @pytest.mark.parametrize(("arithmetic", "field", "expected"), [
     ("add", "sum", 175 / 6), ("subtract", "difference", 25 / 6), ("multiply", "product", 625 / 3),
     ("divide", "ratio", 4 / 3),
