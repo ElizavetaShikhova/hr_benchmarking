@@ -1,11 +1,11 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Optional
+from typing import Literal, Optional
 
 from pwdlib import PasswordHash
 from sqlalchemy import (
     CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Numeric, String, Text, UniqueConstraint,
-    func, true,
+    func, text, true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -13,6 +13,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from backend import config
 
 password_hasher = PasswordHash.recommended()
+UserRole = Literal["super_admin", "admin", "user"]
 
 
 class Base(DeclarativeBase):
@@ -123,10 +124,15 @@ class HRMetricPlan(Base):
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint("role IN ('super_admin', 'admin', 'user')", name="ck_users_role"),
+        Index("uq_users_super_admin", "role", unique=True, postgresql_where=text("role = 'super_admin'")),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(320), unique=True)
     password_hash: Mapped[str] = mapped_column(String(255))
+    role: Mapped[UserRole] = mapped_column(String(16), server_default="user")
     is_active: Mapped[bool] = mapped_column(server_default=true())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -136,6 +142,7 @@ class AuthSession(Base):
 
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    user: Mapped[User] = relationship()
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -144,7 +151,9 @@ class Conversation(Base):
     __table_args__ = (Index("ix_conversations_user_updated_at_id", "user_id", "updated_at", "id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", name="fk_conversations_user_id"))
+    user_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", name="fk_conversations_user_id", ondelete="SET NULL")
+    )
     yandex_conversation_id: Mapped[Optional[str]] = mapped_column(unique=True)
     yandex_catalog_hash: Mapped[Optional[str]] = mapped_column(String(64))
     title: Mapped[str] = mapped_column(server_default=config.DEFAULT_CONVERSATION_TITLE)

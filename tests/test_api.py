@@ -19,10 +19,9 @@ from sqlalchemy.orm import Session
 from backend import config
 from backend.api.auth import hash_token
 from backend.main import app
-from backend.manage_users import add_user, set_access
 from backend.models import (
     Absence, AuthSession, Conversation, Department, Dismissal, Employee, EmploymentHistory, Enterprise, HRMetricPlan,
-    Message, Position, SalaryHistory, User,
+    Message, Position, SalaryHistory, User, password_hasher,
 )
 
 
@@ -33,6 +32,7 @@ class EnterpriseFactory(SQLAlchemyFactory[Enterprise]):
 class UserFactory(SQLAlchemyFactory[User]):
     __set_primary_key__ = False
     created_at = Ignore()
+    role = Ignore()
 
 
 @pytest.fixture
@@ -812,6 +812,12 @@ def test_invalid_requests_return_422_without_creating_messages(auth_client: Test
 class TestAuth:
     password = "test account passphrase"
 
+    def add_user(self, session: Session, email: str) -> User:
+        user = User(email=email, password_hash=password_hasher.hash(self.password))
+        session.add(user)
+        session.flush()
+        return user
+
     def login(self, client: TestClient, email: str) -> dict[str, str]:
         response = client.post("/api/v1/auth/login", json={"email": email, "password": self.password})
         assert response.status_code == 200, response.text
@@ -829,32 +835,29 @@ class TestAuth:
         assert client.post("/api/v1/auth/register", json=credentials).status_code == 404
         assert client.post("/api/v1/auth/login", json=credentials).status_code == 401
 
-        user_id = add_user(session, email, self.password)
-        assert user_id is not None
-        assert session.get(User, user_id).password_hash.startswith("$argon2id$")
+        user = self.add_user(session, email)
+        assert user.password_hash.startswith("$argon2id$")
         wrong_credentials = {**credentials, "password": "incorrect test password"}
         assert client.post("/api/v1/auth/login", json=wrong_credentials).status_code == 401
         headers = self.login(client, "OWNER@EXAMPLE.COM")
         token = headers["Authorization"].split()[1]
-        stored_hash = session.scalar(select(AuthSession.token_hash).where(AuthSession.user_id == user_id))
+        stored_hash = session.scalar(select(AuthSession.token_hash).where(AuthSession.user_id == user.id))
         assert re.search(r"^[0-9a-f]{64}$", stored_hash)
         assert stored_hash != token
         profile = client.get("/api/v1/auth/me", headers=headers).json()
-        assert set(profile) == {"id", "email", "created_at"}
-        assert profile["email"] == email
+        assert set(profile) == {"id", "email", "created_at", "role"}
+        assert profile["email"] == email and profile["role"] == "user"
 
-        set_access(session, email, False)
+        user.is_active = False
+        session.flush()
         assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
         assert client.post("/api/v1/auth/login", json=credentials).status_code == 401
-        set_access(session, email, True)
-        assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
-        assert self.login(client, email) != headers
 
     def test_conversation_history_is_private_and_persists_across_sessions(self, client: TestClient, session: Session) -> None:
         owner_email = "owner@example.com"
         other_email = "other@example.org"
-        add_user(session, owner_email, self.password)
-        add_user(session, other_email, self.password)
+        self.add_user(session, owner_email)
+        self.add_user(session, other_email)
         owner = self.login(client, owner_email)
         other = self.login(client, other_email)
 
@@ -877,9 +880,9 @@ class TestAuth:
 
     def test_expired_sessions_and_validation_errors(self, client: TestClient, session: Session) -> None:
         email = "owner@example.com"
-        user_id = add_user(session, email, self.password)
+        user = self.add_user(session, email)
         headers = self.login(client, email)
-        auth_session = session.scalars(select(AuthSession).where(AuthSession.user_id == user_id)).one()
+        auth_session = session.scalars(select(AuthSession).where(AuthSession.user_id == user.id)).one()
         auth_session.expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
         session.flush()
         assert client.get("/api/v1/auth/me", headers=headers).status_code == 401

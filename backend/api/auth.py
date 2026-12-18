@@ -1,3 +1,4 @@
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from secrets import token_urlsafe
@@ -8,8 +9,9 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pwdlib.exceptions import HashVerificationError, UnknownHashError
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, contains_eager
 
 from backend.api.schemas import AccessToken, Credentials, ErrorResponse, UserProfile
 from backend.config import AUTH_SESSION_LIFETIME_SECONDS
@@ -35,11 +37,17 @@ def hash_token(token: str) -> str:
 def get_current_session(credentials: BearerCredentials, session: SessionDep) -> AuthSession:
     if credentials is None:
         raise unauthorized()
-    auth_session = session.scalar(select(AuthSession).join(User).where(
-        AuthSession.token_hash == hash_token(credentials.credentials),
-        AuthSession.expires_at > func.now(),
-        User.is_active.is_(True),
-    ))
+    query = (
+        select(AuthSession)
+        .join(AuthSession.user)
+        .options(contains_eager(AuthSession.user).load_only(User.email, User.role, User.created_at))
+        .where(
+            AuthSession.token_hash == hash_token(credentials.credentials),
+            AuthSession.expires_at > func.now(),
+            User.is_active.is_(True),
+        )
+    )
+    auth_session = session.scalar(query)
     if auth_session is None:
         raise unauthorized()
     return auth_session
@@ -48,12 +56,19 @@ def get_current_session(credentials: BearerCredentials, session: SessionDep) -> 
 CurrentSession = Annotated[AuthSession, Depends(get_current_session)]
 
 
+def require_super_admin(current_session: CurrentSession) -> None:
+    if current_session.user.role != "super_admin":
+        raise HTTPException(status_code=403, detail="Управление пользователями доступно главному администратору.")
+
+
 @auth_router.post("/login")
 def login(credentials: Credentials, session: SessionDep, response: Response) -> AccessToken:
     query = select(User).where(User.email == credentials.email.casefold(), User.is_active.is_(True)).with_for_update()
     user = session.scalar(query)
     password_hash = user.password_hash if user else DUMMY_PASSWORD_HASH
-    matches = password_hasher.verify(credentials.password.get_secret_value(), password_hash)
+    matches = False
+    with suppress(UnknownHashError, HashVerificationError):
+        matches = password_hasher.verify(credentials.password.get_secret_value(), password_hash)
     if user is None or not matches:
         raise unauthorized("Неверный email или пароль.")
 
@@ -66,11 +81,8 @@ def login(credentials: Credentials, session: SessionDep, response: Response) -> 
 
 
 @auth_router.get("/me")
-def get_profile(current_session: CurrentSession, session: SessionDep) -> UserProfile:
-    user = session.get(User, current_session.user_id)
-    if user is None:
-        raise unauthorized()
-    return UserProfile.model_validate(user)
+def get_profile(current_session: CurrentSession) -> UserProfile:
+    return UserProfile.model_validate(current_session.user)
 
 
 @auth_router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
@@ -81,7 +93,7 @@ def logout(current_session: CurrentSession, session: SessionDep) -> Response:
 
 
 async def handle_auth_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-    if request.scope.get("endpoint") is login:
+    if request.scope.get("endpoint") is login or "users" in request.scope["route"].tags:
         errors = [{"type": error["type"], "loc": error["loc"], "msg": error["msg"]} for error in exc.errors()]
         exc = RequestValidationError(errors)
     return await request_validation_exception_handler(request, exc)

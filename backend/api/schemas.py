@@ -1,9 +1,12 @@
 from datetime import date, datetime
 from typing import Annotated, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, JsonValue, PositiveInt, SecretStr, model_validator
+from pydantic import (
+    BaseModel, ConfigDict, EmailStr, Field, JsonValue, PositiveInt, SecretStr, field_validator, model_validator,
+)
 
 from backend.config import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
+from backend.models import UserRole
 from backend.services.statistics_service import StatisticSource, StatisticsParameters, feature_unit
 
 
@@ -20,7 +23,35 @@ class UserProfile(BaseModel):
 
     id: int
     email: str
+    role: UserRole
     created_at: datetime
+
+
+class ManagedUser(UserProfile):
+    is_active: bool
+
+
+class UserPasswordChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    password_hash: SecretStr = Field(max_length=255, description="Хеш пароля, сформированный фронтендом.")
+
+    @field_validator("password_hash")
+    @classmethod
+    def reject_null_character(cls, value: SecretStr) -> SecretStr:
+        if "\x00" in value.get_secret_value():
+            raise ValueError("Строка содержит нулевой символ.")
+        return value
+
+
+class UserRoleChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["admin", "user"]
+
+
+class UserCreate(UserPasswordChange, UserRoleChange):
+    email: EmailStr
 
 
 class AccessToken(BaseModel):

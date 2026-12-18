@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from backend import config
 from backend.api.auth import CurrentSession, SessionDep, auth_router, get_current_session
+from backend.api.users import users_router
 from backend.api.schemas import (
     Conversation,
     ConversationDetail,
@@ -132,4 +133,5 @@ def get_statistics(
 
 
 router.include_router(auth_router)
+router.include_router(users_router)
 router.include_router(protected_router)
