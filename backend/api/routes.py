@@ -1,6 +1,8 @@
+from pathlib import Path
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import FileResponse
 
 from backend import config
 from backend.api.auth import CurrentSession, SessionDep, auth_router, get_current_session
@@ -29,6 +31,8 @@ protected_router = APIRouter(
     dependencies=[Depends(get_current_session)],
     responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
 )
+HR_DATA_TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "hr_data_template.xlsx"
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def require_conversation(repository: ConversationRepository, conversation_id: int, *, for_update: bool = False) -> ConversationModel:
@@ -97,6 +101,22 @@ def send_message(conversation_id: int, body: MessageCreate, session: SessionDep,
 @protected_router.get("/enterprises")
 def list_enterprises(session: SessionDep) -> list[ReferenceItem]:
     return [ReferenceItem.model_validate(item) for item in HRRepository(session).get_enterprises()]
+
+
+@protected_router.get(
+    "/data/template",
+    tags=["data"],
+    summary="Скачать шаблон кадровых данных",
+    response_class=FileResponse,
+    responses={
+        200: {
+            "description": "XLSX-шаблон кадровых данных",
+            "content": {XLSX_MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}}},
+        },
+    },
+)
+def download_data_template() -> FileResponse:
+    return FileResponse(HR_DATA_TEMPLATE, media_type=XLSX_MEDIA_TYPE, filename=HR_DATA_TEMPLATE.name)
 
 
 @protected_router.get("/enterprises/{enterprise_id}/departments")
