@@ -4,12 +4,14 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from io import BytesIO
 from threading import Event
 from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from polyfactory.factories.sqlalchemy_factory import SQLAlchemyFactory
 from polyfactory.fields import Ignore
 from pydantic import SecretStr
@@ -18,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from backend import config
 from backend.api.auth import hash_token
+from backend.api.routes import HR_DATA_TEMPLATE
 from backend.main import app
 from backend.models import (
     Absence, AuthSession, Conversation, Department, Dismissal, Employee, EmploymentHistory, Enterprise, HRMetricPlan,
@@ -56,6 +59,64 @@ def auth_client(client: TestClient, session: Session, authorized_user: User) -> 
 @pytest.fixture
 def conversation(create_sample_conversation: Callable[..., Conversation], authorized_user: User) -> Conversation:
     return create_sample_conversation(authorized_user.id)
+
+
+def test_xlsx_import_replaces_hr_data_atomically(auth_client, session, authorized_user, conversation):
+    path = "/api/v1/data/import"
+
+    def upload(book):
+        file = BytesIO()
+        book.save(file)
+        return auth_client.post(path, files={"file": ("hr.xlsx", file.getvalue())})
+
+    def fill(sheet, values, row=2):
+        for column, value in enumerate(values, start=1):
+            sheet.cell(row, column).value = value
+
+    book = load_workbook(HR_DATA_TEMPLATE)
+    started = date(2026, 1, 1)
+    ended = date(2026, 2, 1)
+    fill(book["Оргструктура"], ("Импорт", "Промышленность", "Регион", "Отдел", "Инженер"))
+    fill(book["Сотрудники"], ("001", None, None))
+    fill(
+        book["Трудоустройство"],
+        ("001", None, "Импорт", "Отдел", "Инженер", started, ended, "Основная", ended, "Причина", "Нет"),
+    )
+    fill(book["Оклады"], ("001", None, started, started, None, 55000.25))
+    fill(book["Отсутствия"], ("001", started, started, "Отпуск"))
+    fill(book["Планы"], ("Импорт", "Отдел", "Численность на дату", started, 1))
+    fill(book["Планы"], ("Импорт", None, "Численность на дату", started, 2), row=3)
+
+    assert upload(book).status_code == 403
+    authorized_user.role = "admin"
+    session.flush()
+    response = upload(book)
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "enterprises": 1, "departments": 1, "positions": 1, "employees": 1, "employment_history": 1,
+        "dismissals": 1, "salary_history": 1, "absences": 1, "hr_metric_plans": 2,
+    }
+    assert session.scalars(select(Enterprise.name)).all() == ["Импорт"]
+    assert session.scalar(select(SalaryHistory.salary)) == Decimal("55000.25")
+    assert session.scalar(select(Dismissal.voluntary)) is False
+
+    book["Оклады"]["A2"] = "missing"
+    response = upload(book)
+    assert response.status_code == 422
+    assert "«Оклады», строка 2" in response.json()["detail"]
+    assert session.scalar(select(SalaryHistory.salary)) == Decimal("55000.25")
+
+    replacement = load_workbook(HR_DATA_TEMPLATE)
+    assert upload(replacement).status_code == 422
+    fill(replacement["Оргструктура"], ("Новый набор", "Промышленность", "Регион"))
+    response = upload(replacement)
+    assert response.status_code == 200, response.text
+    assert response.json()["employees"] == 0
+    assert session.scalars(select(Enterprise.name)).all() == ["Новый набор"]
+    assert session.scalar(select(func.count()).select_from(EmploymentHistory)) == 0
+    assert session.scalar(select(func.count()).select_from(SalaryHistory)) == 0
+    assert auth_client.get("/api/v1/auth/me").status_code == 200
+    assert auth_client.get(f"/api/v1/conversations/{conversation.id}").status_code == 200
 
 
 def test_enterprises_and_departments_are_loaded_and_filtered(auth_client: TestClient) -> None:

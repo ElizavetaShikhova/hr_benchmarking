@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 
 from backend import config
@@ -23,6 +23,7 @@ from backend.repositories.conversation_repository import ConversationRepository
 from backend.repositories.hr_repository import HRRepository
 from backend.services import statistics_service
 from backend.services.chat_service import answer_question
+from backend.services.hr_import import HRImportError, HRImportTooLarge, parse_workbook, replace_hr_data
 from backend.services.yandex_client import YandexClient
 from backend.services.analytics_service import MetricResult, calculate_metric_result
 
@@ -117,6 +118,31 @@ def list_enterprises(session: SessionDep) -> list[ReferenceItem]:
 )
 def download_data_template() -> FileResponse:
     return FileResponse(HR_DATA_TEMPLATE, media_type=XLSX_MEDIA_TYPE, filename=HR_DATA_TEMPLATE.name)
+
+
+@protected_router.post(
+    "/data/import",
+    tags=["data"],
+    summary="Заменить кадровые данные из XLSX",
+    responses={403: {"model": ErrorResponse}, 413: {"model": ErrorResponse}},
+)
+def import_hr_data(
+    file: Annotated[UploadFile, File()], session: SessionDep, current_session: CurrentSession,
+) -> dict[str, int]:
+    if current_session.user.role not in {"admin", "super_admin"}:
+        raise HTTPException(status_code=403, detail="Импорт кадровых данных доступен администраторам.")
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise HTTPException(status_code=422, detail="Загрузите файл с расширением .xlsx.")
+    try:
+        data = parse_workbook(file.file)
+    except HRImportTooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except HRImportError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    counts = replace_hr_data(session, data)
+    session.commit()
+    return counts
 
 
 @protected_router.get("/enterprises/{enterprise_id}/departments")
