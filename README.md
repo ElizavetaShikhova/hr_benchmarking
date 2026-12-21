@@ -52,7 +52,7 @@ uv run --locked python -m backend.manage_users bootstrap admin@example.com
 
 | Метод и путь | Назначение |
 |---|---|
-| `POST /auth/login` | Принимает `email` и `password`, возвращает токен сессии. |
+| `POST /auth/login` | Принимает `email` и `password`, возвращает токен сессии и роль пользователя в поле `role`. |
 | `GET /auth/me` | Возвращает профиль текущего пользователя, включая `role`. |
 | `POST /auth/logout` | Завершает текущую сессию. |
 | `GET /users` | Возвращает список аккаунтов с ролями и признаком активности. |

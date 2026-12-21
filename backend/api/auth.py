@@ -73,11 +73,12 @@ def login(credentials: Credentials, session: SessionDep, response: Response) -> 
         raise unauthorized("Неверный email или пароль.")
 
     token = token_urlsafe(32)
+    access_token = AccessToken(access_token=token, expires_in=AUTH_SESSION_LIFETIME_SECONDS, role=user.role)
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=AUTH_SESSION_LIFETIME_SECONDS)
     session.add(AuthSession(token_hash=hash_token(token), user_id=user.id, expires_at=expires_at))
     session.commit()
     response.headers["Cache-Control"] = "no-store"
-    return AccessToken(access_token=token, expires_in=AUTH_SESSION_LIFETIME_SECONDS)
+    return access_token
 
 
 @auth_router.get("/me")

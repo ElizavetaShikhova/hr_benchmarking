@@ -58,6 +58,7 @@ class AccessToken(BaseModel):
     access_token: str
     token_type: Literal["bearer"] = "bearer"
     expires_in: int
+    role: UserRole
 
 
 class MessageCreate(BaseModel):

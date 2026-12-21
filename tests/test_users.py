@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend import manage_users
 from backend.config import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
-from backend.models import AuthSession, Conversation, User, password_hasher
+from backend.models import AuthSession, Conversation, User, UserRole, password_hasher
 
 OWNER_EMAIL = "owner@example.com"
 OWNER_PASSWORD = "owner test passphrase"
@@ -23,17 +23,19 @@ def login(client: TestClient, email: str, password: str):
     return client.post("/api/v1/auth/login", json={"email": email, "password": password})
 
 
-def auth_headers(client: TestClient, email: str, password: str) -> dict[str, str]:
+def auth_headers(client: TestClient, email: str, password: str, *, role: UserRole = "user") -> dict[str, str]:
     response = login(client, email, password)
     assert response.status_code == 200, response.text
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+    payload = response.json()
+    assert payload["role"] == role
+    return {"Authorization": f"Bearer {payload['access_token']}"}
 
 
 @pytest.fixture
 def owner(client: TestClient, session: Session) -> dict[str, str]:
     assert manage_users.bootstrap_super_admin(session, OWNER_EMAIL, OWNER_PASSWORD) is None
     session.flush()
-    return auth_headers(client, OWNER_EMAIL, OWNER_PASSWORD)
+    return auth_headers(client, OWNER_EMAIL, OWNER_PASSWORD, role="super_admin")
 
 
 def test_super_admin_manages_accounts(client: TestClient, session: Session, owner: dict[str, str]) -> None:
@@ -83,7 +85,7 @@ def test_other_roles_cannot_manage_users(client: TestClient, owner: dict[str, st
     created = client.post(USERS, json=body, headers=owner)
     assert created.status_code == 201
     user_path = f"{USERS}/{created.json()['id']}"
-    headers = auth_headers(client, EMPLOYEE_EMAIL, EMPLOYEE_PASSWORD)
+    headers = auth_headers(client, EMPLOYEE_EMAIL, EMPLOYEE_PASSWORD, role=role)
     assert client.get("/api/v1/metrics", headers=headers).status_code == 200
     assert client.get("/api/v1/conversations", headers=headers).status_code == 200
     assert client.get(USERS).status_code == 401
@@ -125,7 +127,7 @@ def test_unstorable_password_hash_is_rejected_without_echo(client, owner, passwo
 
 
 def test_super_admin_can_change_own_password_and_revokes_all_sessions(client, owner):
-    other_session = auth_headers(client, OWNER_EMAIL, OWNER_PASSWORD)
+    other_session = auth_headers(client, OWNER_EMAIL, OWNER_PASSWORD, role="super_admin")
     owner_id = client.get(ME, headers=owner).json()["id"]
     password = "another owner test passphrase"
     body = {"password_hash": password_hasher.hash(password)}
@@ -133,7 +135,8 @@ def test_super_admin_can_change_own_password_and_revokes_all_sessions(client, ow
     assert response.status_code == 204
     for headers in (owner, other_session):
         assert client.get(USERS, headers=headers).status_code == 401
-    assert client.get(USERS, headers=auth_headers(client, OWNER_EMAIL, password)).status_code == 200
+    headers = auth_headers(client, OWNER_EMAIL, password, role="super_admin")
+    assert client.get(USERS, headers=headers).status_code == 200
 
 
 def test_user_management_stores_hashes_before_format_is_agreed(
