@@ -9,14 +9,14 @@ from backend.services.question_planner import Plan
 from backend.services.yandex_client import ModelResponse, YandexClient
 
 
-@pytest.mark.parametrize(("operation", "right", "value", "status"), [
-    ("subtract", 5, -3, "completed"), ("divide", 0, None, "partial"),
-])
+@pytest.mark.parametrize(
+    ("operation", "right", "value", "status"), [("subtract", 5, -3, "completed"), ("divide", 0, None, "partial")]
+)
 def test_arithmetic_uses_operands_in_plan_order(operation, right, value, status) -> None:
     repository = Mock(spec=HRRepository)
     repository.count_hires.side_effect = [2, right]
     hires = {"operation": "metric", "metric_code": "hires", "date_from": "2026-09-01", "date_to": "2026-09-30"}
-    steps = [{**hires, "enterprise_id": i} for i in (2, 1)]
+    steps = [hires | {"enterprise_id": i} for i in (2, 1)]
     plan = Plan.model_validate({"steps": steps, "arithmetic": operation})
     saved, data = chat_service.execute_plan(repository, plan)
 
@@ -29,15 +29,18 @@ def test_arithmetic_uses_operands_in_plan_order(operation, right, value, status)
         assert data["difference"] == {"value": value}
 
 
-@pytest.mark.parametrize(("enterprises", "question", "clarification"), [
-    ({1: "Север"}, "Как изменилась средняя зарплата на Севере за сентябрь?", "С каким периодом сравнить зарплату?"),
-    ({}, "Сравни предприятия", "Справочник предприятий пуст, пока сравнить их не получится."),
-])
+@pytest.mark.parametrize(
+    ("enterprises", "question", "clarification"),
+    [
+        ({1: "Север"}, "Как изменилась средняя зарплата на Севере за сентябрь?", "С каким периодом сравнить зарплату?"),
+        ({}, "Сравни предприятия", "Справочник предприятий пуст, пока сравнить их не получится."),
+    ],
+)
 def test_model_can_reply_without_calculating(enterprises, question, clarification) -> None:
     client = Mock(spec=YandexClient)
-    client.respond.return_value = ModelResponse.model_validate({
-        "status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": clarification}]}],
-    })
+    client.respond.return_value = ModelResponse.model_validate(
+        {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": clarification}]}]}
+    )
     repository = Mock(spec=HRRepository)
     repository.get_enterprises.return_value = [Enterprise(id=i, name=name) for i, name in enterprises.items()]
     conversation = Conversation(yandex_conversation_id="conv-test")

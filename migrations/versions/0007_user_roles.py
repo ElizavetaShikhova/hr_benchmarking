@@ -10,11 +10,9 @@ depends_on = None
 def upgrade() -> None:
     op.add_column("users", sa.Column("role", sa.String(16), server_default="user", nullable=False))
     op.create_check_constraint("ck_users_role", "users", "role IN ('super_admin', 'admin', 'user')")
-    op.create_index("uq_users_super_admin", "users", ["role"], unique=True,
-                    postgresql_where=sa.text("role = 'super_admin'"))
+    op.create_index("uq_users_super_admin", "users", ["role"], unique=True, postgresql_where=sa.text("role = 'super_admin'"))
     op.drop_constraint("fk_conversations_user_id", "conversations", type_="foreignkey")
-    op.create_foreign_key("fk_conversations_user_id", "conversations", "users", ["user_id"], ["id"],
-                          ondelete="SET NULL")
+    op.create_foreign_key("fk_conversations_user_id", "conversations", "users", ["user_id"], ["id"], ondelete="SET NULL")
 
 
 def downgrade() -> None:

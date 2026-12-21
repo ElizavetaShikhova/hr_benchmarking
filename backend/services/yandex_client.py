@@ -14,7 +14,7 @@ def json_text(value: object) -> str:
 
 
 class CloudConversation(BaseModel):
-    id: str = Field(min_length=1)
+    id: str = Field(min_length=1, pattern=r"^[^\x00]+$")
 
 
 class ToolCall(BaseModel):
@@ -54,9 +54,11 @@ class ModelResponse(BaseModel):
 
     @property
     def text(self) -> str | None:
-        text = "".join(part.text for item in self.output if item.type == "message"
-                       for part in item.content if part.type == "output_text")
-        return text if text.strip() and not self.calls else None
+        if self.calls:
+            return None
+        parts = (part for item in self.output if item.type == "message" for part in item.content)
+        text = "".join(part.text for part in parts if part.type == "output_text")
+        return text if text.strip() and "\x00" not in text else None
 
 
 def context_message(role: Literal["system", "user"], text: str) -> dict:
@@ -68,10 +70,17 @@ def tool_result(call_id: str, data: dict) -> dict:
 
 
 class YandexClient(httpx.Client):
-    def __init__(self, folder_id: str, api_key: SecretStr, **kwargs) -> None:
-        super().__init__(base_url="https://ai.api.cloud.yandex.net/v1/", timeout=httpx.Timeout(30, connect=15),
-                         headers={"Authorization": f"Api-Key {api_key.get_secret_value()}", "OpenAI-Project": folder_id,
-                                  "x-data-logging-enabled": "false"}, **kwargs)
+    def __init__(self, folder_id: str, api_key: SecretStr, transport: httpx.BaseTransport | None = None) -> None:
+        super().__init__(
+            base_url="https://ai.api.cloud.yandex.net/v1/",
+            timeout=httpx.Timeout(30, connect=15),
+            headers={
+                "Authorization": f"Api-Key {api_key.get_secret_value()}",
+                "OpenAI-Project": folder_id,
+                "x-data-logging-enabled": "false",
+            },
+            transport=transport,
+        )
         self.model = f"gpt://{folder_id}/yandexgpt-5.1"
 
     def _post(self, path: str, payload: dict) -> httpx.Response | None:
@@ -92,18 +101,30 @@ class YandexClient(httpx.Client):
     def add_items(self, conversation_id: str, items: list[dict]) -> bool:
         return self._post(f"conversations/{conversation_id}/items", {"items": items}) is not None
 
-    def respond(self, conversation_id: str, inputs: str | list[dict], *, tool: dict | None = None) -> ModelResponse | None:
-        payload = {"model": self.model, "conversation": conversation_id, "input": inputs,
-                   "temperature": 0, "max_output_tokens": 2000 if tool else 650, "truncation": "auto"}
+    def respond(self, conversation_id: str, inputs: str | list[dict], tool: dict | None = None) -> ModelResponse | None:
+        payload = {
+            "model": self.model,
+            "conversation": conversation_id,
+            "input": inputs,
+            "temperature": 0,
+            "max_output_tokens": 2000 if tool else 650,
+            "truncation": "auto",
+        }
         if tool:
             payload.update(tools=[tool], tool_choice="auto", parallel_tool_calls=False)
         response = self._post("responses", payload)
-        if response is not None:
-            with suppress(ValidationError):
-                result = ModelResponse.model_validate_json(response.content)
-                if result.usage:
-                    logger.info("YandexGPT %s: input_tokens=%s output_tokens=%s", "plan" if tool else "answer",
-                                result.usage.input_tokens, result.usage.output_tokens)
-                if result.status == "completed":
-                    return result
+        if response is None:
+            return None
+
+        with suppress(ValidationError):
+            result = ModelResponse.model_validate_json(response.content)
+            if result.usage:
+                logger.info(
+                    "YandexGPT %s: input_tokens=%s output_tokens=%s",
+                    "plan" if tool else "answer",
+                    result.usage.input_tokens,
+                    result.usage.output_tokens,
+                )
+            if result.status == "completed":
+                return result
         return None

@@ -20,15 +20,22 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "polyfactory>=2.22,<4",
     "pytest>=8.4,<11",
     "ruff>=0.15,<1",
-    "sqlalchemy[asyncio]", # Required by Polyfactory's SQLAlchemyFactory.
 ]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
 
+[tool.ruff]
+line-length = 128
+
+[tool.ruff.format]
+skip-magic-trailing-comma = true
+
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F"]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "C4", "C901", "SIM", "RET"]
+
+[tool.ruff.lint.isort]
+split-on-trailing-comma = false

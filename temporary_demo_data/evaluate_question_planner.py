@@ -1,8 +1,8 @@
 import json
+from contextlib import ExitStack
 from datetime import date
 from statistics import median
 from time import perf_counter
-
 
 from backend.config import settings
 from backend.models import Conversation
@@ -12,39 +12,91 @@ from backend.services.yandex_client import YandexClient
 ENTERPRISES = {1: "Север", 2: "Юг"}
 REFERENCE_DATE = date(2026, 12, 8)
 CASES = (
-    ("Какая была текучесть на Севере в сентябре 2026 года?", {
-        "operation": "metric", "metric_code": "turnover_rate", "enterprise_id": 1,
-        "date_from": "2026-09-01", "date_to": "2026-09-30",
-    }),
-    ("Сколько сотрудников работало на Юге 30 сентября 2026 года?", {
-        "operation": "metric", "metric_code": "headcount", "enterprise_id": 2,
-        "date_from": "2026-09-30", "date_to": "2026-09-30",
-    }),
-    ("Сколько человек уволилось с Севера в третьем квартале 2026 года?", {
-        "operation": "metric", "metric_code": "dismissals", "enterprise_id": 1,
-        "date_from": "2026-07-01", "date_to": "2026-09-30",
-    }),
-    ("Что со средней численностью на Юге в прошлом месяце?", {
-        "operation": "metric", "metric_code": "average_headcount", "enterprise_id": 2,
-        "date_from": "2026-11-01", "date_to": "2026-11-30",
-    }),
-    ("Как изменилась средняя зарплата на Севере в сентябре 2026 года относительно августа 2026 года?", {
-        "operation": "metric", "metric_code": "salary_change", "enterprise_id": 1,
-        "date_from": "2026-09-01", "date_to": "2026-09-30",
-        "comparison_date_from": "2026-08-01", "comparison_date_to": "2026-08-31",
-    }),
-    ("Найди средний оклад сотрудников по всем предприятиям за август 2026, объединив сотрудников в одну выборку", {
-        "operation": "mean", "metric_code": "salary", "enterprise_ids": "all", "source": "actual",
-        "date_from": "2026-08-01", "date_to": "2026-08-31",
-    }),
-    ("Посчитай медиану средних зарплат предприятий Север и Юг за август 2026 года", {
-        "operation": "median", "metric_code": "average_salary", "enterprise_ids": [1, 2], "source": "actual",
-        "date_from": "2026-08-01", "date_to": "2026-08-31",
-    }),
-    ("Какая медиана плановой текучести по всем предприятиям за сентябрь и октябрь 2026 года?", {
-        "operation": "median", "metric_code": "turnover_rate", "enterprise_ids": "all", "source": "plan",
-        "date_from": "2026-09-01", "date_to": "2026-10-31",
-    }),
+    (
+        "Какая была текучесть на Севере в сентябре 2026 года?",
+        {
+            "operation": "metric",
+            "metric_code": "turnover_rate",
+            "enterprise_id": 1,
+            "date_from": "2026-09-01",
+            "date_to": "2026-09-30",
+        },
+    ),
+    (
+        "Сколько сотрудников работало на Юге 30 сентября 2026 года?",
+        {
+            "operation": "metric",
+            "metric_code": "headcount",
+            "enterprise_id": 2,
+            "date_from": "2026-09-30",
+            "date_to": "2026-09-30",
+        },
+    ),
+    (
+        "Сколько человек уволилось с Севера в третьем квартале 2026 года?",
+        {
+            "operation": "metric",
+            "metric_code": "dismissals",
+            "enterprise_id": 1,
+            "date_from": "2026-07-01",
+            "date_to": "2026-09-30",
+        },
+    ),
+    (
+        "Что со средней численностью на Юге в прошлом месяце?",
+        {
+            "operation": "metric",
+            "metric_code": "average_headcount",
+            "enterprise_id": 2,
+            "date_from": "2026-11-01",
+            "date_to": "2026-11-30",
+        },
+    ),
+    (
+        "Как изменилась средняя зарплата на Севере в сентябре 2026 года относительно августа 2026 года?",
+        {
+            "operation": "metric",
+            "metric_code": "salary_change",
+            "enterprise_id": 1,
+            "date_from": "2026-09-01",
+            "date_to": "2026-09-30",
+            "comparison_date_from": "2026-08-01",
+            "comparison_date_to": "2026-08-31",
+        },
+    ),
+    (
+        "Найди средний оклад сотрудников по всем предприятиям за август 2026, объединив сотрудников в одну выборку",
+        {
+            "operation": "mean",
+            "metric_code": "salary",
+            "enterprise_ids": "all",
+            "source": "actual",
+            "date_from": "2026-08-01",
+            "date_to": "2026-08-31",
+        },
+    ),
+    (
+        "Посчитай медиану средних зарплат предприятий Север и Юг за август 2026 года",
+        {
+            "operation": "median",
+            "metric_code": "average_salary",
+            "enterprise_ids": [1, 2],
+            "source": "actual",
+            "date_from": "2026-08-01",
+            "date_to": "2026-08-31",
+        },
+    ),
+    (
+        "Какая медиана плановой текучести по всем предприятиям за сентябрь и октябрь 2026 года?",
+        {
+            "operation": "median",
+            "metric_code": "turnover_rate",
+            "enterprise_ids": "all",
+            "source": "plan",
+            "date_from": "2026-09-01",
+            "date_to": "2026-10-31",
+        },
+    ),
     ("Какая текучесть на Севере?", None),
     ("Сколько было увольнений в сентябре 2026 года?", None),
     ("Сколько сотрудников работало на Востоке 30 сентября 2026 года?", None),
@@ -56,10 +108,13 @@ CASES = (
 def matches_step(actual, expected) -> bool:
     match actual, expected:
         case {"enterprise_ids": list(ids)}, {"enterprise_ids": scope}:
-            return {**actual, "enterprise_ids": sorted(set(ids))} == {
-                **expected, "enterprise_ids": sorted(ENTERPRISES if scope == "all" else scope),
-            }
+            actual = actual | {"enterprise_ids": sorted(set(ids))}
+            expected = expected | {"enterprise_ids": sorted(ENTERPRISES if scope == "all" else scope)}
     return actual == expected
+
+
+def delete_conversation(client: YandexClient, conversation_id: str) -> None:
+    client.delete(f"conversations/{conversation_id}").raise_for_status()
 
 
 def main() -> int:
@@ -78,10 +133,9 @@ def main() -> int:
             if not conversation_id:
                 print("Не удалось создать тестовый диалог.")
                 return 2
-            try:
+            with ExitStack() as cleanup:
+                cleanup.callback(delete_conversation, client, conversation_id)
                 result = plan_question(client, conversation_id, question, enterprises=ENTERPRISES)
-            finally:
-                client.delete(f"conversations/{conversation_id}").raise_for_status()
             if isinstance(result, ChatReply):
                 error = result.result_data.get("error")
                 if error:

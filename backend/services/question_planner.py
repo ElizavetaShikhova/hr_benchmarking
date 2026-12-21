@@ -33,10 +33,11 @@ source=plan для планов; count — число наблюдений, head
 Значение null означает отсутствие данных.
 """.strip()
 
-SYSTEM_PROMPT = INSTRUCTIONS + "\nКаталог показателей и признаков:\n" + json_text({
-    "metrics": {m["code"]: m["name"] for m in METRICS},
-    "employee_day_features": {code: unit for code, (unit, _) in EMPLOYEE_DAY_FEATURES.items()},
-})
+SYSTEM_PROMPT = (
+    INSTRUCTIONS
+    + "\nКаталог показателей и признаков:\n"
+    + json_text({"metrics": {m["code"]: m["name"] for m in METRICS}, "employee_day_features": EMPLOYEE_DAY_FEATURES})
+)
 
 
 Scope = Annotated[list[PositiveInt], Field(min_length=1)] | Literal["all"]
@@ -89,7 +90,8 @@ class Plan(BaseModel):
 
 TOOL_NAME = "calculate_hr"
 HR_TOOL = {
-    "type": "function", "strict": False,
+    "type": "function",
+    "strict": False,
     "name": TOOL_NAME,
     "description": "Рассчитать запрошенные HR-показатели, статистику и арифметику за один вызов.",
     "parameters": Plan.model_json_schema(),
@@ -110,7 +112,7 @@ class RequestedCalculation:
 
 
 def prepare_conversation(
-    client: YandexClient, conversation: Conversation, enterprises: Mapping[int, str], today: date,
+    client: YandexClient, conversation: Conversation, enterprises: Mapping[int, str], today: date
 ) -> str | None:
     catalog = json_text({"current_date": today.isoformat(), "enterprises": dict(sorted(enterprises.items()))})
     catalog_hash = sha256(catalog.encode()).hexdigest()
@@ -133,15 +135,15 @@ def prepare_conversation(
 
 
 def plan_question(
-    client: YandexClient, conversation_id: str, question: str, *, enterprises: Mapping[int, str],
+    client: YandexClient, conversation_id: str, question: str, enterprises: Mapping[int, str]
 ) -> RequestedCalculation | ChatReply:
     inputs: str | list[dict] = question
     for _ in range(2):
         reply = client.respond(conversation_id, inputs, tool=HR_TOOL)
         if reply is None:
             return ChatReply(None, {"error": "model_unavailable"})
-        if reply.text:
-            return ChatReply(reply.text, {"status": "clarification_needed", "question": reply.text})
+        if text := reply.text:
+            return ChatReply(text, {"status": "clarification_needed", "question": text})
         calls = reply.calls
         if not calls:
             return ChatReply(None, {"error": "model_unavailable"})

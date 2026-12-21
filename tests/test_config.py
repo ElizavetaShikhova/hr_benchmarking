@@ -16,7 +16,7 @@ def test_environment_takes_priority_over_dotenv(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     (tmp_path / ".env").write_text(
-        "DATABASE_URL=postgresql+psycopg://localhost/from_file\nOTHER_SETTING=ignored\n", encoding="utf-8",
+        "DATABASE_URL=postgresql+psycopg://localhost/from_file\nOTHER_SETTING=ignored\n", encoding="utf-8"
     )
     assert Settings().database_url.database == "from_file"
 

@@ -14,8 +14,9 @@ ARITHMETIC_FIELDS = {"add": "sum", "subtract": "difference", "multiply": "produc
 
 def _calculate(repository: HRRepository, step: Measure) -> dict:
     if step.operation == "metric":
-        result = calculate_metric_result(repository, step.metric_code, step.enterprise_id, step.period_start, step.date_to,
-                                         comparison=step.comparison_period)
+        result = calculate_metric_result(
+            repository, step.metric_code, step.enterprise_id, step.period_start, step.date_to, comparison=step.comparison_period
+        )
     else:
         result = STATISTIC_HANDLERS[step.operation](repository, step.parameters)
     return jsonable_encoder(result) if result is not None else {"status": "insufficient_data", "value": None}
@@ -48,13 +49,12 @@ def execute_plan(repository: HRRepository, plan: Plan) -> tuple[dict, dict]:
 
 def _new_fields(parameters: dict, result: dict) -> dict:
     if "steps" in parameters:
-        return {**result, "steps": [_new_fields(step, row) for step, row in zip(parameters["steps"], result["steps"], strict=True)]}
+        pairs = zip(parameters["steps"], result["steps"], strict=True)
+        return result | {"steps": [_new_fields(step, row) for step, row in pairs]}
     return {key: value for key, value in result.items() if key not in parameters}
 
 
-def answer_question(
-    repository: HRRepository, client: YandexClient, conversation: Conversation, question: str,
-) -> ChatReply:
+def answer_question(repository: HRRepository, client: YandexClient, conversation: Conversation, question: str) -> ChatReply:
     enterprises = {item.id: item.name for item in repository.get_enterprises()}
     conversation_id = prepare_conversation(client, conversation, enterprises, date.today())
     if not conversation_id:

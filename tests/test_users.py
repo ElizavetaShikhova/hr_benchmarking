@@ -1,5 +1,6 @@
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,7 +24,7 @@ def login(client: TestClient, email: str, password: str):
     return client.post("/api/v1/auth/login", json={"email": email, "password": password})
 
 
-def auth_headers(client: TestClient, email: str, password: str, *, role: UserRole = "user") -> dict[str, str]:
+def auth_headers(client: TestClient, email: str, password: str, role: UserRole = "user") -> dict[str, str]:
     response = login(client, email, password)
     assert response.status_code == 200, response.text
     payload = response.json()
@@ -41,7 +42,7 @@ def owner(client: TestClient, session: Session) -> dict[str, str]:
 def test_super_admin_manages_accounts(client: TestClient, session: Session, owner: dict[str, str]) -> None:
     owner_profile = client.get(ME, headers=owner).json()
     assert owner_profile["role"] == "super_admin"
-    assert client.get(USERS, headers=owner).json() == [{**owner_profile, "is_active": True}]
+    assert client.get(USERS, headers=owner).json() == [owner_profile | {"is_active": True}]
 
     password_hash = password_hasher.hash(EMPLOYEE_PASSWORD)
     body = {"email": EMPLOYEE_EMAIL.upper(), "password_hash": password_hash, "role": "user"}
@@ -51,7 +52,7 @@ def test_super_admin_manages_accounts(client: TestClient, session: Session, owne
     user_path = f"{USERS}/{user['id']}"
     assert user["email"] == EMPLOYEE_EMAIL and user["role"] == "user"
     assert "password_hash" not in user and session.get(User, user["id"]).password_hash == password_hash
-    assert client.post(USERS, json={**body, "email": EMPLOYEE_EMAIL}, headers=owner).status_code == 409
+    assert client.post(USERS, json=body | {"email": EMPLOYEE_EMAIL}, headers=owner).status_code == 409
 
     employee = auth_headers(client, EMPLOYEE_EMAIL, EMPLOYEE_PASSWORD)
     chat = client.post("/api/v1/conversations", headers=employee).json()
@@ -115,14 +116,16 @@ def test_super_admin_is_unique_and_protected(client: TestClient, session: Sessio
         session.flush()
 
 
-@pytest.mark.parametrize("password_hash", ["x" * 256, "secret\x00hash"], ids=["too-long", "nul"])
+@pytest.mark.parametrize("password_hash", ["x" * 256, "secret\x00hash", "", "  "], ids=["too-long", "nul", "empty", "blank"])
 def test_unstorable_password_hash_is_rejected_without_echo(client, owner, password_hash):
     body = {"email": EMPLOYEE_EMAIL, "role": "user", "password_hash": password_hash}
     response = client.post(USERS, json=body, headers=owner)
-    assert response.status_code == 422 and password_hash not in str(response.json())
+    assert response.status_code == 422
+    assert all("input" not in error for error in response.json()["detail"])
     owner_id = client.get(ME, headers=owner).json()["id"]
     response = client.patch(f"{USERS}/{owner_id}/password", json={"password_hash": password_hash}, headers=owner)
-    assert response.status_code == 422 and password_hash not in str(response.json())
+    assert response.status_code == 422
+    assert all("input" not in error for error in response.json()["detail"])
     assert client.get(ME, headers=owner).status_code == 200
 
 
@@ -140,7 +143,7 @@ def test_super_admin_can_change_own_password_and_revokes_all_sessions(client, ow
 
 
 def test_user_management_stores_hashes_before_format_is_agreed(
-    client: TestClient, session: Session, owner: dict[str, str],
+    client: TestClient, session: Session, owner: dict[str, str]
 ) -> None:
     body = {"email": EMPLOYEE_EMAIL, "password_hash": "frontend-hash", "role": "user"}
     created = client.post(USERS, json=body, headers=owner)
@@ -155,13 +158,14 @@ def test_user_management_stores_hashes_before_format_is_agreed(
     assert login(client, EMPLOYEE_EMAIL, EMPLOYEE_PASSWORD).status_code == 401
 
 
-@pytest.mark.parametrize("password", ["x" * (MIN_PASSWORD_LENGTH - 1), "x" * (MAX_PASSWORD_LENGTH + 1)],
-                         ids=["too-short", "too-long"])
+@pytest.mark.parametrize(
+    "password", ["x" * (MIN_PASSWORD_LENGTH - 1), "x" * (MAX_PASSWORD_LENGTH + 1)], ids=["too-short", "too-long"]
+)
 def test_bootstrap_rejects_an_invalid_password(
-    password: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    password: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(sys, "argv", ["manage_users", "bootstrap", OWNER_EMAIL])
-    monkeypatch.setattr(manage_users, "getpass", lambda _prompt: password)
+    monkeypatch.setattr(manage_users, "getpass", Mock(return_value=password))
 
     with pytest.raises(SystemExit) as error:
         manage_users.main()
@@ -177,8 +181,7 @@ def test_bootstrap_only_promotes_first_existing_account(session: Session) -> Non
     second = User(email=EMPLOYEE_EMAIL, password_hash="old-hash")
     session.add_all([first, second])
     session.flush()
-    session.add(AuthSession(user_id=first.id, token_hash="old-token",
-                            expires_at=datetime.now(timezone.utc) + timedelta(hours=1)))
+    session.add(AuthSession(user_id=first.id, token_hash="old-token", expires_at=datetime.now(UTC) + timedelta(hours=1)))
     assert manage_users.bootstrap_super_admin(session, EMPLOYEE_EMAIL, OWNER_PASSWORD)
     assert first.role == second.role == "user"
     assert manage_users.bootstrap_super_admin(session, OWNER_EMAIL, OWNER_PASSWORD) is None

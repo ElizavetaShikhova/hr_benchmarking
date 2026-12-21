@@ -15,9 +15,7 @@ from temporary_demo_data.seed import load_demo
 
 
 def row_counts(session: Session) -> dict[str, int]:
-    return {
-        table.name: session.scalar(select(func.count()).select_from(table)) for table in Base.metadata.sorted_tables
-    }
+    return {table.name: session.scalar(select(func.count()).select_from(table)) for table in Base.metadata.sorted_tables}
 
 
 @pytest.fixture
@@ -31,9 +29,19 @@ def test_seed_populates_empty_database_and_is_repeatable(session: Session) -> No
     session.flush()
     before = row_counts(session)
     assert before == {
-        "enterprises": 2, "departments": 3, "positions": 3, "employees": 6, "employment_history": 7,
-        "dismissals": 1, "salary_history": 8, "absences": 2, "hr_metric_plans": 3,
-        "conversations": 0, "messages": 0, "users": 0, "auth_sessions": 0,
+        "enterprises": 2,
+        "departments": 3,
+        "positions": 3,
+        "employees": 6,
+        "employment_history": 7,
+        "dismissals": 1,
+        "salary_history": 8,
+        "absences": 2,
+        "hr_metric_plans": 3,
+        "conversations": 0,
+        "messages": 0,
+        "users": 0,
+        "auth_sessions": 0,
     }
     assert not load_demo(session)
     assert row_counts(session) == before
@@ -53,18 +61,22 @@ def test_expanded_dataset_preserves_the_control_data_and_covers_boundary_cases(s
     assert row_counts(session) == after
 
     enterprise = session.scalars(select(Enterprise).where(Enterprise.name == "Уральский модуль")).one()
-    departments = {team.name: team.id for team in session.scalars(
-        select(Department).where(Department.enterprise_id == enterprise.id)
-    )}
+    departments = {
+        team.name: team.id for team in session.scalars(select(Department).where(Department.enterprise_id == enterprise.id))
+    }
     repository = HRRepository(session)
-    pilot = (enterprise.id, departments["Опытный участок"])
+    pilot_id = departments["Опытный участок"]
     start, end = date(2026, 9, 1), date(2026, 9, 30)
     gap, restored = date(2026, 9, 10), date(2026, 9, 16)
     for metric, date_from, date_to, expected in [
-        ("hires", start, end, 2), ("dismissals", start, end, 1), ("headcount", end, end, 4),
-        ("headcount", gap, gap, 1), ("absence_rate", start, end, Decimal("20")),
-        ("average_salary", gap, gap, None), ("average_salary", restored, restored, Decimal("110000")),
+        ("hires", start, end, 2),
+        ("dismissals", start, end, 1),
+        ("headcount", end, end, 4),
+        ("headcount", gap, gap, 1),
+        ("absence_rate", start, end, Decimal("20")),
+        ("average_salary", gap, gap, None),
+        ("average_salary", restored, restored, Decimal("110000")),
     ]:
-        assert calculate_metric(repository, metric, *pilot, date_from, date_to) == expected
+        assert calculate_metric(repository, metric, enterprise.id, pilot_id, date_from, date_to) == expected
     office_headcount = calculate_metric(repository, "headcount", enterprise.id, departments["Проектный офис"], start, end)
     assert office_headcount == 0

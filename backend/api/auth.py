@@ -1,8 +1,8 @@
 from contextlib import suppress
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from secrets import token_urlsafe
-from typing import Annotated, Optional
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -18,12 +18,11 @@ from backend.config import AUTH_SESSION_LIFETIME_SECONDS
 from backend.database import get_session
 from backend.models import AuthSession, User, password_hasher
 
-
 auth_router = APIRouter(prefix="/auth", tags=["auth"], responses={401: {"model": ErrorResponse}})
 bearer = HTTPBearer(auto_error=False, scheme_name="BearerAuth")
 DUMMY_PASSWORD_HASH = password_hasher.hash(token_urlsafe(32))
 SessionDep = Annotated[Session, Depends(get_session)]
-BearerCredentials = Annotated[Optional[HTTPAuthorizationCredentials], Depends(bearer)]
+BearerCredentials = Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
 
 
 def unauthorized(detail: str = "Требуется вход в аккаунт.") -> HTTPException:
@@ -74,7 +73,7 @@ def login(credentials: Credentials, session: SessionDep, response: Response) -> 
 
     token = token_urlsafe(32)
     access_token = AccessToken(access_token=token, expires_in=AUTH_SESSION_LIFETIME_SECONDS, role=user.role)
-    expires_at = datetime.now(timezone.utc) + timedelta(seconds=AUTH_SESSION_LIFETIME_SECONDS)
+    expires_at = datetime.now(UTC) + timedelta(seconds=AUTH_SESSION_LIFETIME_SECONDS)
     session.add(AuthSession(token_hash=hash_token(token), user_id=user.id, expires_at=expires_at))
     session.commit()
     response.headers["Cache-Control"] = "no-store"
