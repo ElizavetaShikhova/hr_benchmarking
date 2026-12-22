@@ -4,8 +4,8 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, defer
 
 from backend.api.auth import SessionDep, require_super_admin
-from backend.api.schemas import ErrorResponse, ManagedUser, UserCreate, UserPasswordChange, UserRoleChange
-from backend.models import AuthSession, User
+from backend.api.schemas import ErrorResponse, ManagedUser, UserCreate, UserPasswordChange, UserPromotion, UserRoleChange
+from backend.models import AuthSession, User, UserRole
 
 users_router = APIRouter(
     prefix="/users",
@@ -20,6 +20,13 @@ def get_user_for_update(user_id: int, session: Session) -> User:
     if user is None:
         raise HTTPException(status_code=404, detail="Пользователь не найден.")
     return user
+
+
+def save_user_role(user: User, role: UserRole, session: Session) -> ManagedUser:
+    user.role = role
+    result = ManagedUser.model_validate(user)
+    session.commit()
+    return result
 
 
 @users_router.get("")
@@ -43,15 +50,24 @@ def create_user(body: UserCreate, session: SessionDep) -> ManagedUser:
     return result
 
 
+@users_router.post("/admin", responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}})
+def promote_user(body: UserPromotion, session: SessionDep) -> ManagedUser:
+    user = session.scalar(select(User).where(User.email == body.email.casefold()).with_for_update())
+    if user is None:
+        raise HTTPException(status_code=404, detail="Пользователь с такой почтой не найден.")
+    if user.role == "admin":
+        raise HTTPException(status_code=409, detail="Этот пользователь уже администратор.")
+    if user.role == "super_admin":
+        raise HTTPException(status_code=409, detail="Этот пользователь уже суперадминистратор.")
+    return save_user_role(user, "admin", session)
+
+
 @users_router.patch("/{user_id}/role")
 def change_user_role(user_id: int, body: UserRoleChange, session: SessionDep) -> ManagedUser:
     user = get_user_for_update(user_id, session)
     if user.role == "super_admin":
         raise HTTPException(status_code=403, detail="Роль главного администратора нельзя изменить.")
-    user.role = body.role
-    result = ManagedUser.model_validate(user)
-    session.commit()
-    return result
+    return save_user_role(user, body.role, session)
 
 
 @users_router.patch("/{user_id}/password", status_code=status.HTTP_204_NO_CONTENT)

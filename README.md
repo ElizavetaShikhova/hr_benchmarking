@@ -57,6 +57,7 @@ uv run --locked python -m backend.manage_users bootstrap admin@example.com
 | `POST /auth/logout` | Завершает текущую сессию. |
 | `GET /users` | Возвращает список аккаунтов с ролями и признаком активности. |
 | `POST /users` | Принимает `email`, `password_hash` и `role`, возвращает созданный аккаунт с кодом `201`. Повторный email даёт `409`. |
+| `POST /users/admin` | Принимает `email` и назначает роль `admin`. Возвращает `404`, если аккаунт не найден, и `409`, если у него уже роль администратора или главного администратора. |
 | `PATCH /users/{user_id}/role` | Принимает `role`, возвращает обновлённый аккаунт. |
 | `PATCH /users/{user_id}/password` | Принимает `password_hash`, возвращает `204`. |
 | `DELETE /users/{user_id}` | Удаляет аккаунт и возвращает `204`. |

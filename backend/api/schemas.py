@@ -36,6 +36,9 @@ class UserPasswordChange(BaseModel, extra="forbid"):
 class UserRoleChange(BaseModel, extra="forbid"):
     role: Literal["admin", "user"]
 
+class UserPromotion(BaseModel, extra="forbid"):
+    email: EmailStr
+
 class UserCreate(UserPasswordChange, UserRoleChange):
     email: EmailStr
 

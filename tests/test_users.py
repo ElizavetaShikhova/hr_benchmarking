@@ -79,6 +79,33 @@ def test_super_admin_manages_accounts(client: TestClient, session: Session, owne
     assert client.get(f"/api/v1/conversations/{chat['id']}", headers=new_account).status_code == 404
 
 
+def test_super_admin_promotes_user_by_email(client: TestClient, owner: dict[str, str]) -> None:
+    password_hash = password_hasher.hash(EMPLOYEE_PASSWORD)
+    created = client.post(
+        USERS, json={"email": EMPLOYEE_EMAIL, "password_hash": password_hash, "role": "user"}, headers=owner,
+    )
+    assert created.status_code == 201
+    employee = auth_headers(client, EMPLOYEE_EMAIL, EMPLOYEE_PASSWORD)
+    path = f"{USERS}/admin"
+    body = {"email": EMPLOYEE_EMAIL.upper()}
+    assert client.post(path, json=body).status_code == 401
+    assert client.post(path, json=body, headers=employee).status_code == 403
+
+    response = client.post(path, json=body, headers=owner)
+    assert response.status_code == 200
+    assert response.json() == created.json() | {"role": "admin"}
+    assert client.get(ME, headers=employee).json()["role"] == "admin"
+
+    for email, code, detail in [
+        (EMPLOYEE_EMAIL, 409, "Этот пользователь уже администратор."),
+        (OWNER_EMAIL, 409, "Этот пользователь уже суперадминистратор."),
+        ("missing@example.com", 404, "Пользователь с такой почтой не найден."),
+    ]:
+        response = client.post(path, json={"email": email}, headers=owner)
+        assert response.status_code == code
+        assert response.json() == {"detail": detail}
+
+
 @pytest.mark.parametrize("role", ["admin", "user"])
 def test_other_roles_cannot_manage_users(client: TestClient, owner: dict[str, str], role: str) -> None:
     password_hash = password_hasher.hash(EMPLOYEE_PASSWORD)
