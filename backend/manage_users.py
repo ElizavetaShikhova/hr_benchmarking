@@ -6,7 +6,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from backend.api.schemas import Password
-from backend.config import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
+from backend.constants.app import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 from backend.database import SessionFactory
 from backend.models import AuthSession, User, password_hasher
 

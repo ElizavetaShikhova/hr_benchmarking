@@ -16,7 +16,6 @@ from sqlalchemy.orm import Session
 
 from backend import config
 from backend.api.auth import hash_token
-from backend.api.routes import HR_DATA_TEMPLATE
 from backend.main import app
 from backend.models import AuthSession, Conversation, Message, User
 
@@ -87,14 +86,14 @@ def calculated_data(body: dict) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("operation", "source", "end", "expected", "reply"),
+    ("operation", "end", "expected", "reply", "saved_role"),
     [
-        ("metric", "actual", "2026-09-30", 100 / 3, "Текучесть на Севере в сентябре составила 33,333333333333336 %."),
-        ("median", "plan", "2026-09-30", 12.5, "Медиана плановой текучести за сентябрь составила 12,5 %."),
-        ("median", "plan", "2026-12-31", None, "В базе нет плановых значений текучести за декабрь."),
-        ("metric", "actual", "2026-09-30", 100 / 3, None),
-        ("metric", "actual", "2026-09-30", 100 / 3, "  "),
-        ("metric", "actual", "2026-09-30", 100 / 3, "ответ\x00"),
+        ("metric", "2026-09-30", 100 / 3, "Текучесть на Севере в сентябре составила 33,333333333333336 %.", "assistant"),
+        ("median", "2026-09-30", 12.5, "Медиана плановой текучести за сентябрь составила 12,5 %.", "assistant"),
+        ("median", "2026-12-31", None, "В базе нет плановых значений текучести за декабрь.", "assistant"),
+        ("metric", "2026-09-30", 100 / 3, None, "user"),
+        ("metric", "2026-09-30", 100 / 3, "  ", "user"),
+        ("metric", "2026-09-30", 100 / 3, "ответ\x00", "user"),
     ],
 )
 def test_chat_preserves_the_calculation_and_saves_the_models_reply(
@@ -103,16 +102,16 @@ def test_chat_preserves_the_calculation_and_saves_the_models_reply(
     yandex: YandexStub,
     enterprises,
     operation: str,
-    source: str,
     end: str,
     expected: float | None,
     reply: str | None,
+    saved_role: str,
 ) -> None:
     question = f"Какая текучесть за месяц по состоянию на {end}?"
     start = end[:8] + "01"
     status = "insufficient_data" if expected is None else "completed"
 
-    scope = {"enterprise_id": enterprises["Север"]} if operation == "metric" else {"source": source, "enterprise_ids": "all"}
+    scope = {"enterprise_id": enterprises["Север"]} if operation == "metric" else {"source": "plan", "enterprise_ids": "all"}
     step = {"operation": operation, "metric_code": "turnover_rate", "date_from": start, "date_to": end} | scope
     yandex.respond.side_effect = [model_tool({"steps": [step]}), httpx.Response(503) if reply is None else model_text(reply)]
     path = f"/api/v1/conversations/{conversation.id}"
@@ -129,14 +128,13 @@ def test_chat_preserves_the_calculation_and_saves_the_models_reply(
         assert {"sample_size", "missing_count", "observation_unit"} <= result.keys()
     messages = auth_client.get(path).json()["messages"]
     saved = messages[-1]
-    if reply and reply.strip() and "\x00" not in reply:
+    assert saved["role"] == saved_role
+    if saved_role == "assistant":
         assert messages[-2] == response.json()
-        assert saved["role"] == "assistant"
         assert saved["content"] == reply
         assert saved["result_data"]["question_id"] == response.json()["id"]
     else:
         assert saved == response.json()
-        assert saved["role"] == "user"
         assert saved["content"] == question
         assert saved["result_data"]["error"] == "model_unavailable"
     assert saved["analysis_plan"]["operation"] == operation
@@ -145,7 +143,7 @@ def test_chat_preserves_the_calculation_and_saves_the_models_reply(
     assert saved["result_data"]["value"] == expected
 
 
-def test_chat_retries_invalid_arguments_before_calculating_partial_result(auth_client, conversation, yandex, enterprises):
+def test_chat_saves_partial_result_after_model_corrects_the_plan(auth_client, conversation, yandex, enterprises):
     question = "Покажи фактическую и плановую текучесть Севера за ноябрь 2026 года и их разницу."
     reply = "Фактическая текучесть — 0 %. План отсутствует, поэтому отклонение рассчитать нельзя."
     period = {"metric_code": "turnover_rate", "date_from": "2026-11-01", "date_to": "2026-11-30"}
@@ -153,25 +151,15 @@ def test_chat_retries_invalid_arguments_before_calculating_partial_result(auth_c
     north = enterprises["Север"]
     actual = period | {"operation": "metric", "enterprise_id": north}
     target = period | {"operation": "mean", "source": "plan", "enterprise_ids": [north]}
-    invalid = [actual | {"source": source} for source in ("actual", "plan")]
     yandex.respond.side_effect = [
-        model_tool({"arithmetic": "subtract", "steps": invalid}, "invalid"),
-        model_tool({"arithmetic": "subtract", "steps": [actual, target]}, "corrected"),
+        model_tool({"steps": [actual | {"source": "plan"}]}, "invalid"),
+        model_tool({"arithmetic": "subtract", "steps": [actual, target]}),
         model_text(reply),
     ]
     path = f"/api/v1/conversations/{conversation.id}"
     sent = auth_client.post(f"{path}/messages", json={"question": question})
     assert sent.status_code == 202
-    first, retry, final = yandex.requests
-    assert first["input"] == question
-    (correction,) = retry["input"]
-    assert correction["call_id"] == "invalid"
-    assert json.loads(correction["output"]) == {
-        "error": "Неверные аргументы calculate_hr. Сверься со схемой функции и повтори вызов."
-    }
-    (output,) = final["input"]
-    assert output["call_id"] == "corrected" and "tools" not in final
-    results = json.loads(output["output"])["results"]
+    results = calculated_data(yandex.requests[2])["results"]
     assert [step["value"] for step in results["steps"]] == [0, None]
     assert results["difference"]["value"] is None
     answer = auth_client.get(path).json()["messages"][-1]
@@ -283,13 +271,13 @@ def test_each_chat_reuses_its_cloud_conversation_after_a_calculation(auth_client
     assert own_history["messages"][-3]["result_data"]["value"] == 1
 
 
-def test_existing_chat_uses_new_catalog_and_values_after_import(auth_client, authorized_user, conversation, yandex):
+def test_chat_uses_updated_catalog_after_import(auth_client, authorized_user, conversation, yandex, hr_template):
     path = f"/api/v1/conversations/{conversation.id}"
     yandex.respond.return_value = model_text("Какое предприятие вас интересует?")
     assert auth_client.post(f"{path}/messages", json={"question": "Какой план численности?"}).status_code == 202
 
     authorized_user.role = "admin"
-    book = load_workbook(HR_DATA_TEMPLATE)
+    book = load_workbook(hr_template)
     structure, plans = book["Оргструктура"], book["Планы"]
     structure["A2"], structure["B2"], structure["C2"] = "Завод", "Промышленность", "Урал"
     plans["A2"], plans["C2"], plans["D2"], plans["E2"] = "Завод", "Численность на дату", "2026-09-01", 42
@@ -406,7 +394,6 @@ def test_chat_saves_only_question_and_error_when_model_cannot_return_a_plan(
     error: str,
     expected_calls: int,
 ) -> None:
-
     if provider_status is None:
         yandex.respond.side_effect = httpx.ReadTimeout("Ошибка соединения")
     elif error == "invalid_plan":

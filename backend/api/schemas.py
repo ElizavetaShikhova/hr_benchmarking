@@ -1,36 +1,28 @@
 from datetime import date, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, JsonValue, PositiveInt, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, EmailStr, Field, JsonValue, PositiveInt, SecretStr, field_validator, model_validator
 
-from backend.config import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
+from backend.constants.app import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 from backend.models import UserRole
 from backend.services.statistics_service import StatisticSource, StatisticsParameters, feature_unit
 
 Password = Annotated[SecretStr, Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)]
 
-
 class Credentials(BaseModel):
     email: EmailStr
     password: Password
 
-
-class UserProfile(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class UserProfile(BaseModel, from_attributes=True):
     id: int
     email: str
     role: UserRole
     created_at: datetime
 
-
 class ManagedUser(UserProfile):
     is_active: bool
 
-
-class UserPasswordChange(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class UserPasswordChange(BaseModel, extra="forbid"):
     password_hash: SecretStr = Field(min_length=1, max_length=255, description="Хеш пароля, сформированный фронтендом.")
 
     @field_validator("password_hash")
@@ -41,23 +33,17 @@ class UserPasswordChange(BaseModel):
             raise ValueError("Хеш не должен быть пустым или содержать нулевой символ.")
         return value
 
-
-class UserRoleChange(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class UserRoleChange(BaseModel, extra="forbid"):
     role: Literal["admin", "user"]
-
 
 class UserCreate(UserPasswordChange, UserRoleChange):
     email: EmailStr
-
 
 class AccessToken(BaseModel):
     access_token: str
     token_type: Literal["bearer"] = "bearer"
     expires_in: int
     role: UserRole
-
 
 class MessageCreate(BaseModel):
     question: str = Field(min_length=1, pattern=r"\S")
@@ -69,19 +55,13 @@ class MessageCreate(BaseModel):
             raise ValueError("Вопрос содержит нулевой символ.")
         return value
 
-
-class Conversation(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class Conversation(BaseModel, from_attributes=True):
     id: int
     title: str
     created_at: datetime
     updated_at: datetime
 
-
-class Message(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class Message(BaseModel, from_attributes=True):
     id: int
     conversation_id: int
     role: Literal["user", "assistant"]
@@ -90,23 +70,20 @@ class Message(BaseModel):
     result_data: dict[str, JsonValue] | None = None
     created_at: datetime
 
-
 class ConversationDetail(Conversation):
     messages: list[Message]
 
-
-class ReferenceItem(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class ReferenceItem(BaseModel, from_attributes=True):
     id: int
     name: str
-
 
 class Metric(BaseModel):
     code: str
     name: str
     unit: str
 
+def dates_in_order(start: date | None, end: date | None) -> bool:
+    return start is None or end is None or start <= end
 
 class MetricPeriod(BaseModel):
     date_to: date
@@ -116,12 +93,12 @@ class MetricPeriod(BaseModel):
 
     @model_validator(mode="after")
     def validate_dates(self) -> "MetricPeriod":
-        if self.date_from is not None and self.date_from > self.date_to:
+        if not dates_in_order(self.date_from, self.date_to):
             raise ValueError("Начало периода должно предшествовать его окончанию или совпадать с ним.")
         start, end = self.comparison_date_from, self.comparison_date_to
         if (start is None) != (end is None):
             raise ValueError("Укажите обе даты периода сравнения.")
-        if start is not None and end is not None and start > end:
+        if not dates_in_order(start, end):
             raise ValueError("Неверный порядок дат периода сравнения.")
         return self
 
@@ -135,15 +112,11 @@ class MetricPeriod(BaseModel):
             return self.comparison_date_from, self.comparison_date_to
         return None
 
-
 class MetricQuery(MetricPeriod):
     enterprise_id: int = Field(gt=0)
     department_id: int | None = Field(default=None, gt=0)
 
-
-class StatisticsQuery(MetricPeriod):
-    model_config = ConfigDict(extra="forbid")
-
+class StatisticsQuery(MetricPeriod, extra="forbid"):
     metric_code: str = Field(description="Код показателя из каталога или salary для окладов по человеко-дням.")
     enterprise_ids: PositiveInt | Annotated[list[PositiveInt], Field(min_length=1)] | Literal["all"] = Field(
         description="ID предприятия, список ID или all для всех предприятий."
@@ -161,7 +134,6 @@ class StatisticsQuery(MetricPeriod):
         return StatisticsParameters(
             self.metric_code, self.enterprise_ids, self.period_start, self.date_to, self.source, self.comparison_period
         )
-
 
 class ErrorResponse(BaseModel):
     detail: str

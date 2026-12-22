@@ -21,12 +21,12 @@ def row_counts(session: Session) -> dict[str, int]:
 @pytest.fixture
 def session() -> Iterator[Session]:
     with SessionFactory() as session:
+        assert load_demo(session), "Для проверки нужна пустая база с применёнными миграциями."
+        session.flush()
         yield session
 
 
 def test_seed_populates_empty_database_and_is_repeatable(session: Session) -> None:
-    assert load_demo(session), "Для проверки нужна пустая база с применёнными миграциями."
-    session.flush()
     before = row_counts(session)
     assert before == {
         "enterprises": 2,
@@ -48,7 +48,6 @@ def test_seed_populates_empty_database_and_is_repeatable(session: Session) -> No
 
 
 def test_expanded_dataset_preserves_the_control_data_and_covers_boundary_cases(session: Session) -> None:
-    assert load_demo(session), "Для проверки нужна пустая база с применёнными миграциями."
     controls = set(session.execute(select(Enterprise.id, Enterprise.name)))
     assert load_expanded_demo(session) == 8
     after = row_counts(session)

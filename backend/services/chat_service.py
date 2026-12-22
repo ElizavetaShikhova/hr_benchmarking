@@ -2,14 +2,13 @@ from datetime import date
 
 from fastapi.encoders import jsonable_encoder
 
+from backend.constants.metrics import ARITHMETIC_FIELDS
 from backend.models import Conversation
 from backend.repositories.hr_repository import HRRepository
 from backend.services.analytics_service import calculate_metric_result, combine_metric_values
 from backend.services.question_planner import ChatReply, Measure, Plan, plan_question, prepare_conversation
-from backend.services.statistics_service import STATISTIC_HANDLERS
+from backend.services.statistics_service import calculate_statistics
 from backend.services.yandex_client import YandexClient, tool_result
-
-ARITHMETIC_FIELDS = {"add": "sum", "subtract": "difference", "multiply": "product", "divide": "ratio"}
 
 
 def _calculate(repository: HRRepository, step: Measure) -> dict:
@@ -18,7 +17,7 @@ def _calculate(repository: HRRepository, step: Measure) -> dict:
             repository, step.metric_code, step.enterprise_id, step.period_start, step.date_to, comparison=step.comparison_period
         )
     else:
-        result = STATISTIC_HANDLERS[step.operation](repository, step.parameters)
+        result = calculate_statistics(step.operation, repository, step.parameters)
     return jsonable_encoder(result) if result is not None else {"status": "insufficient_data", "value": None}
 
 

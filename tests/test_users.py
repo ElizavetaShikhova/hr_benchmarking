@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend import manage_users
-from backend.config import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
+from backend.constants.app import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 from backend.models import AuthSession, Conversation, User, UserRole, password_hasher
 
 OWNER_EMAIL = "owner@example.com"

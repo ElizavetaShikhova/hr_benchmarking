@@ -75,19 +75,14 @@ def upgrade() -> None:
         sa.Column("period", sa.Date(), nullable=False),
         sa.Column("target_value", sa.Numeric(precision=14, scale=4), nullable=False),
         sa.ForeignKeyConstraint(
-            ["department_id", "enterprise_id"],
-            ["departments.id", "departments.enterprise_id"],
+            ["department_id", "enterprise_id"], ["departments.id", "departments.enterprise_id"],
             name="fk_metric_plan_department",
         ),
         sa.ForeignKeyConstraint(["enterprise_id"], ["enterprises.id"]),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint(
-            "enterprise_id",
-            "department_id",
-            "metric_code",
-            "period",
-            name="uq_metric_plan_scope",
-            postgresql_nulls_not_distinct=True,
+            "enterprise_id", "department_id", "metric_code", "period",
+            name="uq_metric_plan_scope", postgresql_nulls_not_distinct=True,
         ),
     )
     op.create_table(

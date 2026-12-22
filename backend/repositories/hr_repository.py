@@ -173,9 +173,8 @@ class HRRepository:
         self, enterprise_id: int, department_id: int | None, as_of: date
     ) -> Iterable[tuple[int, date, date, bool | None]]:
         scope = self._employments(enterprise_id, department_id).subquery()
-        active = select(scope.c.employee_id).where(
-            scope.c.start_date <= as_of, (scope.c.end_date >= as_of) | scope.c.end_date.is_(None)
-        )
+        not_ended = (scope.c.end_date >= as_of) | scope.c.end_date.is_(None)
+        active = select(scope.c.employee_id).where(scope.c.start_date <= as_of, not_ended)
         history = self._employments(enterprise_id).subquery()
         end_date = func.least(func.coalesce(history.c.end_date, as_of), as_of)
         query = (

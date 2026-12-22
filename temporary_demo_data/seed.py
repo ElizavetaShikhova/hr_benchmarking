@@ -4,7 +4,7 @@ from decimal import Decimal
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from backend.config import TURNOVER_METRIC_CODE
+from backend.constants.metrics import TURNOVER_METRIC_CODE
 from backend.database import SessionFactory
 from backend.models import (
     Absence,

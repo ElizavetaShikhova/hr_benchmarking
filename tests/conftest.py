@@ -1,5 +1,7 @@
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from importlib.resources import files
+from pathlib import Path
 from unittest.mock import create_autospec
 
 import httpx
@@ -13,6 +15,11 @@ from backend.config import settings
 from backend.database import engine, get_session
 from backend.main import app
 from backend.models import AuthSession, Conversation, Message, User
+
+
+@pytest.fixture(scope="session")
+def hr_template() -> Path:
+    return files("backend.templates").joinpath("hr_data_template.xlsx")
 
 
 def block_external_request(transport, request):

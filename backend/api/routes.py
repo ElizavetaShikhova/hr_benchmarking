@@ -1,10 +1,9 @@
-from pathlib import Path
+from importlib.resources import files
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 
-from backend import config
 from backend.api.auth import CurrentSession, SessionDep, auth_router, get_current_session
 from backend.api.schemas import (
     Conversation,
@@ -18,6 +17,15 @@ from backend.api.schemas import (
     StatisticsQuery,
 )
 from backend.api.users import users_router
+from backend.config import settings
+from backend.constants.app import (
+    API_PREFIX,
+    CONVERSATION_NOT_FOUND_MESSAGE,
+    DEPARTMENT_NOT_FOUND_MESSAGE,
+    ENTERPRISE_NOT_FOUND_MESSAGE,
+)
+from backend.constants.hr_import import TEMPLATE_CONTENT_TYPE, TEMPLATE_FILENAME
+from backend.constants.metrics import METRICS, METRICS_BY_CODE
 from backend.models import Conversation as ConversationModel
 from backend.repositories.conversation_repository import ConversationRepository
 from backend.repositories.hr_repository import HRRepository
@@ -27,12 +35,10 @@ from backend.services.chat_service import answer_question
 from backend.services.hr_import import parse_workbook, replace_hr_data
 from backend.services.yandex_client import YandexClient
 
-router = APIRouter(prefix=config.API_PREFIX)
+router = APIRouter(prefix=API_PREFIX)
 protected_router = APIRouter(
     dependencies=[Depends(get_current_session)], responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}}
 )
-HR_DATA_TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "hr_data_template.xlsx"
-XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def require_conversation(
@@ -40,15 +46,15 @@ def require_conversation(
 ) -> ConversationModel:
     conversation = repository.get(conversation_id, for_update=for_update)
     if conversation is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=config.CONVERSATION_NOT_FOUND_MESSAGE)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=CONVERSATION_NOT_FOUND_MESSAGE)
     return conversation
 
 
 def require_hr_scope(repository: HRRepository, enterprise_id: int, department_id: int | None = None) -> None:
     if not repository.enterprise_exists(enterprise_id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=config.ENTERPRISE_NOT_FOUND_MESSAGE)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ENTERPRISE_NOT_FOUND_MESSAGE)
     if department_id is not None and not repository.department_exists(enterprise_id, department_id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=config.DEPARTMENT_NOT_FOUND_MESSAGE)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=DEPARTMENT_NOT_FOUND_MESSAGE)
 
 
 @protected_router.post("/conversations", status_code=status.HTTP_201_CREATED)
@@ -76,8 +82,8 @@ def send_message(conversation_id: int, body: MessageCreate, session: SessionDep,
     repository = ConversationRepository(session, current_session.user_id)
     conversation = require_conversation(repository, conversation_id, for_update=True)
     message = repository.insert_message(conversation, body.question)
-    folder_id = config.settings.yandex_folder_id
-    api_key = config.settings.yandex_api_key
+    folder_id = settings.yandex_folder_id
+    api_key = settings.yandex_api_key
     if folder_id and api_key and api_key.get_secret_value().strip():
         with YandexClient(folder_id, api_key) as client:
             reply = answer_question(HRRepository(session), client, conversation, body.question)
@@ -86,8 +92,8 @@ def send_message(conversation_id: int, body: MessageCreate, session: SessionDep,
                 conversation,
                 reply.content,
                 role="assistant",
-                analysis_plan=reply.analysis_plan,
-                result_data=reply.result_data | {"question_id": message.id},
+                plan=reply.analysis_plan,
+                result=reply.result_data | {"question_id": message.id},
             )
         else:
             message.analysis_plan = reply.analysis_plan
@@ -111,12 +117,13 @@ def list_enterprises(session: SessionDep) -> list[ReferenceItem]:
     responses={
         200: {
             "description": "XLSX-шаблон кадровых данных",
-            "content": {XLSX_MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}}},
+            "content": {TEMPLATE_CONTENT_TYPE: {"schema": {"type": "string", "format": "binary"}}},
         }
     },
 )
 def download_data_template() -> FileResponse:
-    return FileResponse(HR_DATA_TEMPLATE, media_type=XLSX_MEDIA_TYPE, filename=HR_DATA_TEMPLATE.name)
+    template = files("backend.templates").joinpath(TEMPLATE_FILENAME)
+    return FileResponse(template, filename=TEMPLATE_FILENAME, media_type=TEMPLATE_CONTENT_TYPE)
 
 
 @protected_router.post(
@@ -145,12 +152,12 @@ def list_departments(enterprise_id: int, session: SessionDep) -> list[ReferenceI
 
 @protected_router.get("/metrics")
 def list_metrics() -> list[Metric]:
-    return [Metric.model_validate(item) for item in config.METRICS]
+    return [Metric.model_validate(item) for item in METRICS]
 
 
 @protected_router.get("/metrics/{metric_code}")
 def get_metric(metric_code: str, query: Annotated[MetricQuery, Query()], session: SessionDep) -> MetricResult:
-    if metric_code not in config.METRICS_BY_CODE:
+    if metric_code not in METRICS_BY_CODE:
         raise HTTPException(status_code=404, detail="HR-показатель не найден.")
 
     repository = HRRepository(session)
@@ -170,9 +177,9 @@ def get_metric(metric_code: str, query: Annotated[MetricQuery, Query()], session
 def get_statistics(
     operation: statistics_service.StatisticOperation, body: StatisticsQuery, session: SessionDep
 ) -> statistics_service.StatisticsResult:
-    result = statistics_service.STATISTIC_HANDLERS[operation](HRRepository(session), body.parameters)
+    result = statistics_service.calculate_statistics(operation, HRRepository(session), body.parameters)
     if result is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=config.ENTERPRISE_NOT_FOUND_MESSAGE)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ENTERPRISE_NOT_FOUND_MESSAGE)
     return result
 
 

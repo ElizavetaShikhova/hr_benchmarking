@@ -1,12 +1,13 @@
 from datetime import date
 from decimal import Decimal
 from io import BytesIO
+from zipfile import ZipFile
 
 import pytest
 from openpyxl import Workbook, load_workbook
 from sqlalchemy import func, select
 
-from backend.api.routes import HR_DATA_TEMPLATE
+from backend.constants.hr_import import HEADERS
 from backend.models import Dismissal, EmploymentHistory, Enterprise, SalaryHistory
 from backend.services import hr_import
 
@@ -43,14 +44,14 @@ def fill_example(book):
 def book():
     workbook = Workbook()
     workbook.remove(workbook.active)
-    for name, headers in hr_import.HEADERS.items():
+    for name, headers in HEADERS.items():
         workbook.create_sheet(name).append(headers)
     fill_example(workbook)
     return workbook
 
 
-def test_xlsx_import_replaces_hr_data_atomically(auth_client, session, authorized_user, conversation):
-    book = load_workbook(HR_DATA_TEMPLATE)
+def test_xlsx_import_replaces_hr_data_atomically(auth_client, session, authorized_user, conversation, hr_template):
+    book = load_workbook(hr_template)
     fill_example(book)
     assert upload(auth_client, book).status_code == 403
     authorized_user.role = "admin"
@@ -78,13 +79,16 @@ def test_xlsx_import_replaces_hr_data_atomically(auth_client, session, authorize
     assert "«Оклады», строка 2" in response.json()["detail"]
     assert session.scalar(select(SalaryHistory.salary)) == Decimal("55000.25")
 
-    replacement = load_workbook(HR_DATA_TEMPLATE)
+    replacement = load_workbook(hr_template)
     assert upload(auth_client, replacement).status_code == 422
     fill(replacement["Оргструктура"], ("Новый набор", "Промышленность", "Регион"))
+    fill(replacement["Оргструктура"], ("Новый набор", "Торговля", "Урал", "Отдел"), row=3)
     response = upload(auth_client, replacement)
     assert response.status_code == 200, response.text
     assert response.json()["employees"] == 0
-    assert session.scalars(select(Enterprise.name)).all() == ["Новый набор"]
+    assert response.json()["departments"] == 1
+    enterprise = session.scalars(select(Enterprise)).one()
+    assert (enterprise.name, enterprise.industry, enterprise.region) == ("Новый набор", "Промышленность", "Регион")
     assert session.scalar(select(func.count()).select_from(EmploymentHistory)) == 0
     assert session.scalar(select(func.count()).select_from(SalaryHistory)) == 0
     assert auth_client.get("/api/v1/auth/me").status_code == 200
@@ -142,11 +146,21 @@ def test_missing_sheet_or_wrong_header_prevents_replacement(auth_client, authori
     assert set(session.scalars(select(Enterprise.name))) == {"Север", "Юг"}
 
 
-def test_unreadable_workbook_returns_validation_error(auth_client, authorized_user):
+def test_unreadable_workbook_returns_validation_error(auth_client, authorized_user, hr_template, session):
     authorized_user.role = "admin"
-    response = auth_client.post(PATH, files={"file": ("hr.xlsx", b"broken")})
-    assert response.status_code == 422
-    assert "Не удалось прочитать XLSX" in response.json()["detail"]
+    damaged = BytesIO()
+    with ZipFile(hr_template) as template, ZipFile(damaged, "w") as archive:
+        for name in template.namelist():
+            content = template.read(name)
+            if name == "xl/worksheets/sheet2.xml":
+                content = content[:-20]
+            archive.writestr(name, content)
+
+    for data in (b"broken", damaged.getvalue()):
+        response = auth_client.post(PATH, files={"file": ("hr.xlsx", data)})
+        assert response.status_code == 422
+        assert "Не удалось прочитать XLSX" in response.json()["detail"]
+    assert set(session.scalars(select(Enterprise.name))) == {"Север", "Юг"}
 
 
 @pytest.mark.parametrize("limit", ["MAX_UPLOAD_SIZE", "MAX_UNPACKED_SIZE", "MAX_SHEET_ROWS"])

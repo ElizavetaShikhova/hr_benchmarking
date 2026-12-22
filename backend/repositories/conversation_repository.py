@@ -31,12 +31,10 @@ class ConversationRepository:
         conversation: Conversation,
         content: str,
         role: Literal["user", "assistant"] = "user",
-        analysis_plan: dict[str, object] | None = None,
-        result_data: dict[str, object] | None = None,
+        plan: dict[str, object] | None = None,
+        result: dict[str, object] | None = None,
     ) -> Message:
-        message = Message(
-            conversation_id=conversation.id, role=role, content=content, analysis_plan=analysis_plan, result_data=result_data
-        )
+        message = Message(conversation_id=conversation.id, role=role, content=content, analysis_plan=plan, result_data=result)
         self.session.add(message)
         conversation.updated_at = func.now()
         self.session.flush()

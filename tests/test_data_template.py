@@ -4,18 +4,18 @@ from zipfile import ZipFile
 import pytest
 from openpyxl import load_workbook
 
-from backend.api.routes import HR_DATA_TEMPLATE, XLSX_MEDIA_TYPE
-from backend.config import METRICS
+from backend.constants.hr_import import HEADERS
+from backend.constants.metrics import METRICS
 from backend.main import app
-from backend.services.hr_import import HEADERS
 
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 PATH = "/api/v1/data/template"
 
 
-def test_template_has_separate_empty_business_sheets():
-    with ZipFile(HR_DATA_TEMPLATE) as archive:
+def test_template_has_separate_empty_business_sheets(hr_template):
+    with ZipFile(hr_template) as archive:
         assert archive.testzip() is None
-    with closing(load_workbook(HR_DATA_TEMPLATE, read_only=True)) as book:
+    with closing(load_workbook(hr_template, read_only=True)) as book:
         assert book.sheetnames == list(HEADERS) + ["Инструкция"]
         for name, headers in HEADERS.items():
             rows = book[name].values
@@ -28,14 +28,14 @@ def test_template_has_separate_empty_business_sheets():
 
 
 @pytest.mark.parametrize("role", ["user", "admin", "super_admin"])
-def test_authenticated_users_can_download_template(auth_client, authorized_user, role):
+def test_authenticated_users_can_download_template(auth_client, authorized_user, hr_template, role):
     authorized_user.role = role
     response = auth_client.get(PATH)
 
     assert response.status_code == 200
     assert response.headers["content-type"] == XLSX_MEDIA_TYPE
     assert response.headers["content-disposition"] == 'attachment; filename="hr_data_template.xlsx"'
-    assert response.content == HR_DATA_TEMPLATE.read_bytes()
+    assert response.content == hr_template.read_bytes()
 
 
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer invalid-token"}])

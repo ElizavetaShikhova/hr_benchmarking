@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 import httpx
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 
+from backend.constants.yandex import ANSWER_TOKEN_LIMIT, API_URL, MODEL_NAME, PLAN_TOKEN_LIMIT
+
 logger = logging.getLogger(__name__)
 
 
@@ -72,7 +74,7 @@ def tool_result(call_id: str, data: dict) -> dict:
 class YandexClient(httpx.Client):
     def __init__(self, folder_id: str, api_key: SecretStr, transport: httpx.BaseTransport | None = None) -> None:
         super().__init__(
-            base_url="https://ai.api.cloud.yandex.net/v1/",
+            base_url=API_URL,
             timeout=httpx.Timeout(30, connect=15),
             headers={
                 "Authorization": f"Api-Key {api_key.get_secret_value()}",
@@ -81,7 +83,7 @@ class YandexClient(httpx.Client):
             },
             transport=transport,
         )
-        self.model = f"gpt://{folder_id}/yandexgpt-5.1"
+        self.model = f"gpt://{folder_id}/{MODEL_NAME}"
 
     def _post(self, path: str, payload: dict) -> httpx.Response | None:
         with suppress(httpx.RequestError):
@@ -107,7 +109,7 @@ class YandexClient(httpx.Client):
             "conversation": conversation_id,
             "input": inputs,
             "temperature": 0,
-            "max_output_tokens": 2000 if tool else 650,
+            "max_output_tokens": PLAN_TOKEN_LIMIT if tool else ANSWER_TOKEN_LIMIT,
             "truncation": "auto",
         }
         if tool:

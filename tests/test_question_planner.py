@@ -6,13 +6,15 @@ import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
 
+from backend.constants.yandex import SYSTEM_PROMPT
 from backend.models import Conversation
-from backend.services.question_planner import SYSTEM_PROMPT, Plan, plan_question, prepare_conversation
+from backend.services.question_planner import Plan, plan_question, prepare_conversation, validate_plan
 from backend.services.yandex_client import YandexClient
 
 PERIOD = {"date_from": "2026-09-01", "date_to": "2026-09-30"}
 METRIC = {"metric_code": "hires"} | PERIOD
 STEP = {"operation": "metric", "enterprise_id": 1} | METRIC
+SALARY_CHANGE = {"operation": "mean", "metric_code": "salary_change", "enterprise_ids": "all"} | PERIOD
 
 
 def model_client(provider: Mock) -> YandexClient:
@@ -30,6 +32,10 @@ def tool_response(call_id: str, name: str, arguments: str) -> httpx.Response:
         {"steps": []},
         {"steps": [STEP | {"date_from": None}]},
         {"steps": [STEP | {"enterprise_ids": "all"}]},
+        {"steps": [STEP | {"source": "plan"}]},
+        {"steps": [STEP | {"enterprise_id": True}]},
+        {"steps": [STEP | {"metric_code": "salary_change"}]},
+        {"steps": [SALARY_CHANGE]},
         {"arithmetic": "divide", "steps": [STEP]},
         {"arithmetic": "unknown"},
     ],
@@ -37,6 +43,12 @@ def tool_response(call_id: str, name: str, arguments: str) -> httpx.Response:
 def test_bad_plan_cannot_start_a_calculation(changes: dict) -> None:
     with pytest.raises(ValidationError):
         Plan.model_validate({"steps": [STEP, STEP | {"metric_code": "dismissals"}]} | changes)
+
+
+def test_planned_salary_change_needs_a_catalog_but_no_comparison_period() -> None:
+    arguments = json.dumps({"steps": [SALARY_CHANGE | {"source": "plan"}]})
+    assert validate_plan(arguments, {}) is None
+    assert validate_plan(arguments, {1: "Север"}) is not None
 
 
 def test_all_candidates_and_their_requested_metrics_fit_in_one_plan() -> None:
@@ -51,6 +63,7 @@ def test_all_candidates_and_their_requested_metrics_fit_in_one_plan() -> None:
     "bad_arguments,name",
     [
         (json.dumps({"steps": [STEP | {"enterprise_id": 3}]}), "calculate_hr"),
+        (json.dumps({"steps": [STEP | {"date_from": 0}]}), "calculate_hr"),
         ("not json", "calculate_hr"),
         (json.dumps({"steps": [STEP]}), "unknown_function"),
     ],

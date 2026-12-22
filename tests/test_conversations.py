@@ -4,7 +4,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from backend import config
 from backend.models import Conversation, Message, User
 
 
@@ -88,9 +87,9 @@ def test_send_message_persists_question_and_updates_conversation_order(
 def test_unknown_ids_return_404_without_creating_messages(auth_client: TestClient, session: Session) -> None:
     before = session.scalar(select(func.count()).select_from(Message))
     requests = [
-        ("GET", "/api/v1/conversations/-1", None, config.CONVERSATION_NOT_FOUND_MESSAGE),
-        ("POST", "/api/v1/conversations/-1/messages", {"question": "Вопрос"}, config.CONVERSATION_NOT_FOUND_MESSAGE),
-        ("GET", "/api/v1/enterprises/-1/departments", None, config.ENTERPRISE_NOT_FOUND_MESSAGE),
+        ("GET", "/api/v1/conversations/-1", None, "Диалог не найден."),
+        ("POST", "/api/v1/conversations/-1/messages", {"question": "Вопрос"}, "Диалог не найден."),
+        ("GET", "/api/v1/enterprises/-1/departments", None, "Предприятие не найдено."),
     ]
     for method, path, body, detail in requests:
         response = auth_client.request(method, path, json=body)

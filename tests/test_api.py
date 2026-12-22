@@ -80,8 +80,8 @@ def test_metric_values_match_the_control_dataset(auth_client: TestClient) -> Non
             result = response.json()
             assert result["metric_code"] == code
             assert result["value"] == (pytest.approx(value, rel=1e-14) if value is not None else None)
-            if code == "headcount":
-                assert type(result["value"]) is int
+            if value is not None:
+                assert isinstance(result["value"], float)
             assert result["status"] == ("insufficient_data" if value is None else "completed")
 
 
@@ -141,8 +141,8 @@ def test_statistics_aggregates_catalog_metrics_for_selected_enterprises(auth_cli
         assert response.status_code == 200, response.text
         result = response.json()
         assert result["value"] == expected
-        if operation == "count":
-            assert type(result["value"]) is int
+        assert isinstance(result["value"], float)
+        assert result["unit"] == ("наблюдений" if operation == "count" else "чел.")
         assert result["enterprise_ids"] == sorted([north, south, empty.id])
         assert result["date_from"] == query["date_to"]
         assert (result["observation_unit"], result["sample_size"], result["missing_count"]) == ("enterprise", 3, 0)

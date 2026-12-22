@@ -1,29 +1,15 @@
-from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
 from functools import partial
-from statistics import mean, median
 from typing import Literal
 
-from pydantic.dataclasses import dataclass as validated_dataclass
-
-from backend.config import METRICS_BY_CODE
+from backend.constants.metrics import EMPLOYEE_DAY_FEATURES, METRICS_BY_CODE, MONTHS_PER_YEAR, STATISTIC_HANDLERS
 from backend.repositories.hr_repository import HRRepository
 from backend.services.analytics_service import calculate_metric
 
 StatisticOperation = Literal["mean", "median", "min", "max", "sum", "count"]
 StatisticSource = Literal["actual", "plan"]
 type EnterpriseSelection = int | list[int] | Literal["all"]
-
-EMPLOYEE_DAY_FEATURES = {"salary": "руб."}
-
-
-def feature_unit(metric_code: str, source: StatisticSource) -> str | None:
-    if source == "actual" and metric_code in EMPLOYEE_DAY_FEATURES:
-        return EMPLOYEE_DAY_FEATURES[metric_code]
-    metric = METRICS_BY_CODE.get(metric_code)
-    return metric["unit"] if metric else None
 
 
 @dataclass(frozen=True)
@@ -36,7 +22,7 @@ class StatisticsParameters:
     comparison: tuple[date, date] | None = None
 
 
-@validated_dataclass(frozen=True)
+@dataclass(frozen=True)
 class StatisticsResult:
     metric_code: str
     source: StatisticSource
@@ -49,7 +35,14 @@ class StatisticsResult:
     sample_size: int
     missing_count: int
     status: Literal["completed", "insufficient_data"]
-    value: int | float | None
+    value: float | None
+
+
+def feature_unit(metric_code: str, source: StatisticSource) -> str | None:
+    if source == "actual" and metric_code in EMPLOYEE_DAY_FEATURES:
+        return EMPLOYEE_DAY_FEATURES[metric_code]
+    metric = METRICS_BY_CODE.get(metric_code)
+    return metric["unit"] if metric else None
 
 
 def _select_enterprises(repository: HRRepository, selection: EnterpriseSelection) -> list[int] | None:
@@ -59,11 +52,8 @@ def _select_enterprises(repository: HRRepository, selection: EnterpriseSelection
     return ids if repository.get_enterprise_ids(ids) == ids else None
 
 
-def _summarize(
-    operation: StatisticOperation,
-    statistic: Callable[[list[Decimal]], int | Decimal],
-    repository: HRRepository,
-    parameters: StatisticsParameters,
+def calculate_statistics(
+    operation: StatisticOperation, repository: HRRepository, parameters: StatisticsParameters
 ) -> StatisticsResult | None:
     metric_code = parameters.metric_code
     start, end = parameters.date_from, parameters.date_to
@@ -76,10 +66,9 @@ def _summarize(
         return None
 
     expected = None
-    observations: Iterable[int | Decimal | None]
     if parameters.source == "plan":
         observation_unit = "enterprise_month"
-        months = (end.year - start.year) * 12 + end.month - start.month + 1
+        months = (end.year - start.year) * MONTHS_PER_YEAR + end.month - start.month + 1
         expected = len(ids) * months
         observations = repository.get_plan_observations(metric_code, ids, start, end)
     elif metric_code == "salary":
@@ -96,13 +85,13 @@ def _summarize(
     observed = 0
     for item in observations:
         observed += 1
-        if item is not None and (value := Decimal(item)).is_finite():
-            values.append(value)
+        if item is not None and item.is_finite():
+            values.append(item)
 
     sample_size = len(values)
-    result = statistic(values) if values or operation == "count" else None
+    result = STATISTIC_HANDLERS[operation](values) if values or operation == "count" else None
     if operation == "count":
-        unit = "набл."
+        unit = "наблюдений"
     return StatisticsResult(
         metric_code=metric_code,
         source=parameters.source,
@@ -115,22 +104,13 @@ def _summarize(
         sample_size=sample_size,
         missing_count=(observed if expected is None else expected) - sample_size,
         status="completed" if result is not None else "insufficient_data",
-        value=result,
+        value=float(result) if result is not None else None,
     )
 
 
-calculate_mean = partial(_summarize, "mean", mean)
-calculate_median = partial(_summarize, "median", median)
-calculate_min = partial(_summarize, "min", min)
-calculate_max = partial(_summarize, "max", max)
-calculate_sum = partial(_summarize, "sum", sum)
-calculate_count = partial(_summarize, "count", len)
-
-STATISTIC_HANDLERS = {
-    "mean": calculate_mean,
-    "median": calculate_median,
-    "min": calculate_min,
-    "max": calculate_max,
-    "sum": calculate_sum,
-    "count": calculate_count,
-}
+calculate_mean = partial(calculate_statistics, "mean")
+calculate_median = partial(calculate_statistics, "median")
+calculate_min = partial(calculate_statistics, "min")
+calculate_max = partial(calculate_statistics, "max")
+calculate_sum = partial(calculate_statistics, "sum")
+calculate_count = partial(calculate_statistics, "count")

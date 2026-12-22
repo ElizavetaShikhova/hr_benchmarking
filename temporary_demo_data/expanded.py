@@ -6,7 +6,7 @@ from random import Random
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.config import TURNOVER_METRIC_CODE
+from backend.constants.metrics import TURNOVER_METRIC_CODE
 from backend.database import SessionFactory
 from backend.models import Absence, Department, Dismissal, Employee, EmploymentHistory, Enterprise, HRMetricPlan, Position
 from temporary_demo_data.seed import employment, load_demo, salary

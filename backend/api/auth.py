@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, contains_eager
 
 from backend.api.schemas import AccessToken, Credentials, ErrorResponse, UserProfile
-from backend.config import AUTH_SESSION_LIFETIME_SECONDS
+from backend.constants.app import AUTH_SESSION_LIFETIME_SECONDS
 from backend.database import get_session
 from backend.models import AuthSession, User, password_hasher
 
