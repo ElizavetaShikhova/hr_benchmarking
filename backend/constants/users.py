@@ -1,0 +1,8 @@
+SUPER_ADMIN_REQUIRED_MESSAGE = "Управление пользователями доступно главному администратору."
+USER_NOT_FOUND_MESSAGE = "Пользователь не найден."
+EMAIL_ALREADY_EXISTS_MESSAGE = "Аккаунт с таким email уже существует."
+USER_EMAIL_NOT_FOUND_MESSAGE = "Пользователь с такой почтой не найден."
+ALREADY_ADMIN_MESSAGE = "Этот пользователь уже администратор."
+ALREADY_SUPER_ADMIN_MESSAGE = "Этот пользователь уже суперадминистратор."
+SUPER_ADMIN_ROLE_PROTECTED_MESSAGE = "Роль главного администратора нельзя изменить."
+SUPER_ADMIN_DELETE_FORBIDDEN_MESSAGE = "Главного администратора нельзя удалить."

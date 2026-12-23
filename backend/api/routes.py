@@ -81,7 +81,7 @@ def get_conversation(conversation_id: int, session: SessionDep, current_session:
 def send_message(conversation_id: int, body: MessageCreate, session: SessionDep, current_session: CurrentSession) -> Message:
     repository = ConversationRepository(session, current_session.user_id)
     conversation = require_conversation(repository, conversation_id, for_update=True)
-    message = repository.insert_message(conversation, body.question)
+    message = repository.insert_message(conversation, body.question, role="user")
     folder_id = settings.yandex_folder_id
     api_key = settings.yandex_api_key
     if folder_id and api_key and api_key.get_secret_value().strip():

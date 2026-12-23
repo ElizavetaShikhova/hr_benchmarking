@@ -1,10 +1,10 @@
 import re
-from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from backend.api.auth import hash_token
 from backend.models import AuthSession, User, password_hasher
 
 
@@ -77,15 +77,19 @@ class TestAuth:
         new_session = self.login(client, owner_email)
         assert client.get(path, headers=new_session).json()["messages"] == [message]
 
-    def test_expired_sessions_and_validation_errors(self, client: TestClient, session: Session) -> None:
-        email = "owner@example.com"
-        user = self.add_user(session, email)
-        headers = self.login(client, email)
-        auth_session = session.scalars(select(AuthSession).where(AuthSession.user_id == user.id)).one()
-        auth_session.expires_at = datetime.now(UTC) - timedelta(hours=1)
+    def test_login_clears_expired_sessions(self, auth_client: TestClient, session: Session, authorized_user: User) -> None:
+        expired_hash = hash_token("expired")
+        session.add(AuthSession(token_hash=expired_hash, user_id=authorized_user.id, expires_at=func.now()))
         session.flush()
-        assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
+        assert auth_client.get("/api/v1/auth/me", headers={"Authorization": "Bearer expired"}).status_code == 401
 
+        other = self.add_user(session, "other@example.com")
+        headers = self.login(auth_client, other.email)
+        assert session.get(AuthSession, expired_hash) is None
+        assert auth_client.get("/api/v1/auth/me").json()["id"] == authorized_user.id
+        assert auth_client.get("/api/v1/auth/me", headers=headers).json()["id"] == other.id
+
+    def test_login_validation_errors_hide_password(self, client: TestClient) -> None:
         path = "/api/v1/auth/login"
         missing_email = client.post(path, json={"password": self.password})
         malformed_json = client.post(

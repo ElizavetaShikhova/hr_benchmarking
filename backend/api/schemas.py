@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, EmailStr, Field, JsonValue, PositiveInt, SecretStr, field_validator, model_validator
 
@@ -95,7 +95,7 @@ class MetricPeriod(BaseModel):
     comparison_date_to: date | None = None
 
     @model_validator(mode="after")
-    def validate_dates(self) -> "MetricPeriod":
+    def validate_dates(self) -> Self:
         if not dates_in_order(self.date_from, self.date_to):
             raise ValueError("Начало периода должно предшествовать его окончанию или совпадать с ним.")
         start, end = self.comparison_date_from, self.comparison_date_to
@@ -127,7 +127,7 @@ class StatisticsQuery(MetricPeriod, extra="forbid"):
     source: StatisticSource = "actual"
 
     @model_validator(mode="after")
-    def validate_feature(self) -> "StatisticsQuery":
+    def validate_feature(self) -> Self:
         if feature_unit(self.metric_code, self.source) is None:
             raise ValueError("Неизвестный признак для выбранного источника.")
         return self

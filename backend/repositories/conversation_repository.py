@@ -30,7 +30,7 @@ class ConversationRepository:
         self,
         conversation: Conversation,
         content: str,
-        role: Literal["user", "assistant"] = "user",
+        role: Literal["user", "assistant"],
         plan: dict[str, object] | None = None,
         result: dict[str, object] | None = None,
     ) -> Message:

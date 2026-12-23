@@ -10,11 +10,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pwdlib.exceptions import HashVerificationError, UnknownHashError
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, contains_eager
 
 from backend.api.schemas import AccessToken, Credentials, ErrorResponse, UserProfile
 from backend.constants.app import AUTH_SESSION_LIFETIME_SECONDS
+from backend.constants.users import SUPER_ADMIN_REQUIRED_MESSAGE
 from backend.database import get_session
 from backend.models import AuthSession, User, password_hasher
 
@@ -57,7 +58,7 @@ CurrentSession = Annotated[AuthSession, Depends(get_current_session)]
 
 def require_super_admin(current_session: CurrentSession) -> None:
     if current_session.user.role != "super_admin":
-        raise HTTPException(status_code=403, detail="Управление пользователями доступно главному администратору.")
+        raise HTTPException(status_code=403, detail=SUPER_ADMIN_REQUIRED_MESSAGE)
 
 
 @auth_router.post("/login")
@@ -71,6 +72,7 @@ def login(credentials: Credentials, session: SessionDep, response: Response) -> 
     if user is None or not matches:
         raise unauthorized("Неверный email или пароль.")
 
+    session.execute(delete(AuthSession).where(AuthSession.expires_at <= func.now()))
     token = token_urlsafe(32)
     access_token = AccessToken(access_token=token, expires_in=AUTH_SESSION_LIFETIME_SECONDS, role=user.role)
     expires_at = datetime.now(UTC) + timedelta(seconds=AUTH_SESSION_LIFETIME_SECONDS)

@@ -3,7 +3,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
@@ -26,7 +26,7 @@ class MetricStep(MetricPeriod, extra="forbid"):
     date_from: date
 
     @model_validator(mode="after")
-    def validate_metric(self) -> "MetricStep":
+    def validate_metric(self) -> Self:
         if self.metric_code not in METRICS_BY_CODE:
             raise ValueError("Выберите показатель из каталога.")
         return self
@@ -46,7 +46,7 @@ class Plan(BaseModel, extra="forbid", str_strip_whitespace=True):
     arithmetic: ArithmeticOperation | None = None
 
     @model_validator(mode="after")
-    def validate_operations(self) -> "Plan":
+    def validate_operations(self) -> Self:
         if self.arithmetic and len(self.steps) < 2:
             raise ValueError("Для арифметики нужны два операнда в первых двух шагах.")
         for step in self.steps:

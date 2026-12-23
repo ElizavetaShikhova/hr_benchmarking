@@ -5,6 +5,15 @@ from sqlalchemy.orm import Session, defer
 
 from backend.api.auth import SessionDep, require_super_admin
 from backend.api.schemas import ErrorResponse, ManagedUser, UserCreate, UserPasswordChange, UserPromotion, UserRoleChange
+from backend.constants.users import (
+    ALREADY_ADMIN_MESSAGE,
+    ALREADY_SUPER_ADMIN_MESSAGE,
+    EMAIL_ALREADY_EXISTS_MESSAGE,
+    SUPER_ADMIN_DELETE_FORBIDDEN_MESSAGE,
+    SUPER_ADMIN_ROLE_PROTECTED_MESSAGE,
+    USER_EMAIL_NOT_FOUND_MESSAGE,
+    USER_NOT_FOUND_MESSAGE,
+)
 from backend.models import AuthSession, User, UserRole
 
 users_router = APIRouter(
@@ -18,7 +27,7 @@ users_router = APIRouter(
 def get_user_for_update(user_id: int, session: Session) -> User:
     user = session.scalar(select(User).where(User.id == user_id).with_for_update())
     if user is None:
-        raise HTTPException(status_code=404, detail="Пользователь не найден.")
+        raise HTTPException(status_code=404, detail=USER_NOT_FOUND_MESSAGE)
     return user
 
 
@@ -44,7 +53,7 @@ def create_user(body: UserCreate, session: SessionDep) -> ManagedUser:
         .returning(User)
     )
     if user is None:
-        raise HTTPException(status_code=409, detail="Аккаунт с таким email уже существует.")
+        raise HTTPException(status_code=409, detail=EMAIL_ALREADY_EXISTS_MESSAGE)
     result = ManagedUser.model_validate(user)
     session.commit()
     return result
@@ -54,11 +63,11 @@ def create_user(body: UserCreate, session: SessionDep) -> ManagedUser:
 def promote_user(body: UserPromotion, session: SessionDep) -> ManagedUser:
     user = session.scalar(select(User).where(User.email == body.email.casefold()).with_for_update())
     if user is None:
-        raise HTTPException(status_code=404, detail="Пользователь с такой почтой не найден.")
+        raise HTTPException(status_code=404, detail=USER_EMAIL_NOT_FOUND_MESSAGE)
     if user.role == "admin":
-        raise HTTPException(status_code=409, detail="Этот пользователь уже администратор.")
+        raise HTTPException(status_code=409, detail=ALREADY_ADMIN_MESSAGE)
     if user.role == "super_admin":
-        raise HTTPException(status_code=409, detail="Этот пользователь уже суперадминистратор.")
+        raise HTTPException(status_code=409, detail=ALREADY_SUPER_ADMIN_MESSAGE)
     return save_user_role(user, "admin", session)
 
 
@@ -66,7 +75,7 @@ def promote_user(body: UserPromotion, session: SessionDep) -> ManagedUser:
 def change_user_role(user_id: int, body: UserRoleChange, session: SessionDep) -> ManagedUser:
     user = get_user_for_update(user_id, session)
     if user.role == "super_admin":
-        raise HTTPException(status_code=403, detail="Роль главного администратора нельзя изменить.")
+        raise HTTPException(status_code=403, detail=SUPER_ADMIN_ROLE_PROTECTED_MESSAGE)
     return save_user_role(user, body.role, session)
 
 
@@ -83,7 +92,7 @@ def change_user_password(user_id: int, body: UserPasswordChange, session: Sessio
 def delete_user(user_id: int, session: SessionDep) -> Response:
     user = get_user_for_update(user_id, session)
     if user.role == "super_admin":
-        raise HTTPException(status_code=403, detail="Главного администратора нельзя удалить.")
+        raise HTTPException(status_code=403, detail=SUPER_ADMIN_DELETE_FORBIDDEN_MESSAGE)
     session.delete(user)
     session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
