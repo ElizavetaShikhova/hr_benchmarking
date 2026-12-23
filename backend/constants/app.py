@@ -1,0 +1,8 @@
+API_PREFIX = "/api/v1"
+AUTH_SESSION_LIFETIME_SECONDS = 24 * 60 * 60
+MIN_PASSWORD_LENGTH = 15
+MAX_PASSWORD_LENGTH = 128
+DEFAULT_CONVERSATION_TITLE = "Новый диалог"
+CONVERSATION_NOT_FOUND_MESSAGE = "Диалог не найден."
+ENTERPRISE_NOT_FOUND_MESSAGE = "Предприятие не найдено."
+DEPARTMENT_NOT_FOUND_MESSAGE = "Подразделение не найдено в указанном предприятии."

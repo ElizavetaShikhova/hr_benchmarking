@@ -12,20 +12,30 @@ dependencies = [
     "psycopg[binary]>=3.2,<4",
     "email-validator>=2.2,<3",
     "pwdlib[argon2]>=0.2,<1",
+    "httpx>=0.28,<1",
+    "openpyxl>=3.1.5,<4",
+    "defusedxml>=0.7.1,<1",
+    "python-multipart>=0.0.26,<1",
 ]
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28,<1",
-    "polyfactory>=2.22,<4",
     "pytest>=8.4,<11",
     "ruff>=0.15,<1",
-    "sqlalchemy[asyncio]", # Required by Polyfactory's SQLAlchemyFactory.
 ]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
 
+[tool.ruff]
+line-length = 128
+
+[tool.ruff.format]
+skip-magic-trailing-comma = true
+
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F"]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "C4", "C901", "SIM", "RET"]
+
+[tool.ruff.lint.isort]
+split-on-trailing-comma = false
